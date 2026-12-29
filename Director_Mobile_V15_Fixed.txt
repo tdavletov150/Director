@@ -1,0 +1,4136 @@
+-- [[ 🎥 РЕЖИССЕР (Mobile) v15 | Глазами цели + Камера на груди + Чёткий автоповорот + Анти-провал в тело + Щипок-зум 0.5x/1x + Smart UI + Яркость ]]
+local Players = game:GetService("Players")
+local UserInputService = game:GetService("UserInputService")
+local RunService = game:GetService("RunService")
+local StarterGui = game:GetService("StarterGui")
+local Workspace = game:GetService("Workspace")
+local Lighting = game:GetService("Lighting")
+local MarketplaceService = game:GetService("MarketplaceService")
+local LocalPlayer = Players.LocalPlayer
+local Camera = Workspace.CurrentCamera
+Workspace:GetPropertyChangedSignal("CurrentCamera"):Connect(function()
+Camera = Workspace.CurrentCamera
+end)
+-- ================= НАСТРОЙКИ =================
+local FALLBACK_GAME_NAME = "He ate them"
+-- Зум как в камере iPhone: щипок меняет ОБЗОР (FOV) от 0.5x (широкий) до 1x (обычный)
+local MIN_ZOOM_X = 0.5
+local MAX_ZOOM_X = 1.0
+local PINCH_SENS = 0.004  -- чувствительность щипка
+local WHEEL_SENS = 0.05   -- чувствительность колеса мыши
+local ZOOM_SMOOTH = 14
+local FALLBACK_FOV = 70   -- если не удалось определить обзор игры
+local ZOOM_SNAP = true    -- после щипка зум сам прыгает на 0.5x или 1x
+-- Режим "Камера на груди" (для бабуинов и других монстров без обычной головы)
+local CHEST = {
+HEIGHT = 0.62,       -- высота камеры от низа модели (0.62 = грудь)
+FORWARD = 0.9,       -- насколько камера выдвинута к передней грани тела
+HEAD_MARGIN = 0.06,  -- всё, что выше груди + этот запас, считается головой и скрывается
+SPEED_PUSH = 0.05,   -- на бегу/броске камера выдвигается вперёд: +0.05 стада за каждый стад/с скорости
+MAX_PUSH = 1.5,      -- максимум такого выдвижения вперёд
+INSIDE_HIDE = 0.75,  -- камера глубже этой доли детали (от центра) -> деталь прячется (анти-провал)
+INSIDE_SHOW = 0.85,  -- деталь снова видна, когда камера вышла за эту долю
+-- Камера на спине (3-е лицо для монстров без обычной головы: мышь, бабуин и т.п.)
+BACK_HEIGHT = 0.68,  -- высота камеры на спине (доля роста модели; меньше = ниже, дальше от потолка)
+BACK_DIST = 5.5,     -- на сколько камера отодвинута назад от спины (стадов)
+BACK_INSET = 0.9,    -- насколько точка крепления выдвинута к задней грани тела
+BACK_SIDE = 0,       -- сдвиг камеры вбок (+ вправо, - влево): над плечом, чтобы тело не закрывало обзор
+BACK_ZOOM_DIST = 0.5,-- на зуме 0.5x камера ещё и отъезжает назад (0.5 = в полтора раза дальше; 0 = только шире обзор)
+-- Наклон камеры вместе с телом цели (подглядывает из-за стены, пригибается, прыгает)
+TILT_STRENGTH = 1.0, -- 0 = выключить, 1 = полностью повторять наклон тела
+TILT_SMOOTH = 14,    -- плавность наклона (больше = резче)
+TILT_REST_TIME = 6,  -- сек: за это время длительная поза (например, ползёт согнувшись) считается "нормой"
+TILT_REST_MAX = math.rad(8),
+TILT_MAX = math.rad(65), -- максимальный наклон камеры
+}
+-- Чёткий автоповорот в режиме "камера на груди": камера мгновенно доворачивается за телом цели
+local CHEST_FOLLOW = {
+TURN_TIME = 0.07,        -- время доворота при малых поворотах, сек (меньше = жёстче)
+TURN_TIME_FAST = 0.025,  -- при резких поворотах: почти мгновенно
+DEADBAND = math.rad(0.5),-- мелкие покачивания игнорируются (меньше = чувствительнее)
+VEL_SMOOTH = 16,         -- сглаживание скорости (больше = быстрее реагирует на смену направления бега)
+MOVE_SPEED = 1.2,        -- стад/с: выше этого цель считается идущей
+ANCHOR_SMOOTH = 40,      -- жёсткость привязки камеры к груди по горизонтали
+RECENTER_DELAY = 0.7,    -- сек: после того как вы отпустили экран, камера возвращается в центр тела
+RECENTER_TIME = 0.35,    -- за сколько сек возвращается (0 = не возвращать, свободный взгляд)
+}
+-- Режим "Слежка" (3-е лицо): расстояние от камеры до головы цели
+local THIRD_PERSON_DISTANCE = 10
+-- Вращение: свайп вправо = поворот вправо, свайп вверх = взгляд вверх.
+-- Если по вертикали хотите наоборот, поставьте true.
+local INVERT_VERTICAL = false
+local MAX_PITCH = math.rad(85)
+local TOUCH_SENS = 0.005
+local MOUSE_SENS = 0.004
+-- Камера поворачивается вместе с целью (как будто вы сами крутите камеру):
+-- и когда цель крутит телом, и когда меняет направление ходьбы/бега.
+local FOLLOW_TURN_THIRD_PERSON = true -- в режиме "Слежка" камера тоже следует за поворотами
+local FOLLOW_TURN_TIME = 0.4          -- время доворота при МАЛЫХ поворотах цели, сек (больше = плавнее)
+local FOLLOW_TURN_TIME_FAST = 0.14    -- время доворота при РЕЗКИХ поворотах (развернулся назад/в сторону): камера успевает за ним
+local FOLLOW_VEL_SMOOTH = 6           -- сглаживание скорости цели (меньше = спокойнее)
+local FOLLOW_MOVE_SPEED = 2.5         -- стад/с: выше этого цель считается идущей
+local FOLLOW_STOP_SPEED = 1.0         -- стад/с: ниже этого цель считается остановившейся
+local FOLLOW_DEADBAND = math.rad(3)   -- мелкие покачивания тела цели (от анимации) игнорируются
+local ANCHOR_SMOOTH = 14              -- сглаживание точки камеры по горизонтали (больше = жёстче)
+local ANCHOR_SMOOTH_VERTICAL = 6      -- сглаживание по высоте: убирает качание головы при ходьбе/ползании
+-- Положение "глаз" в 1-м лице: на плоскости лица цели, чуть выше центра головы.
+local EYE_FORWARD_MUL = 1.0
+local EYE_UP_MUL = 0.1
+local COLOR_OFF = Color3.fromRGB(32, 33, 40)
+local COLOR_ON = Color3.fromRGB(40, 120, 60)
+-- ================= СОСТОЯНИЕ =================
+local noclipEnabled = false
+local camLockEnabled = false
+local camLockTarget = nil
+local camLockOffset = nil
+local lastLockTime = 0
+local isSpectating = false
+local spectateTarget = nil
+local fullUIHidden = false
+local hideMode = "auto"        -- auto / smart / full
+local hideModeActive = "smart" -- какой режим применён при последнем скрытии
+local currentTargetIndex = 0
+local targetList = {}
+-- Камера цели
+local camYaw = 0
+local camPitch = 0
+local camZoomX = 1
+local camZoomXTarget = 1
+local firstPersonMode = false
+local savedFov = nil
+local savedCamType = nil    -- тип камеры и цель ДО слежки (возвращаем именно их)
+local savedCamSubject = nil
+local lastLabelKey = nil
+local lastBodyYaw = nil
+local bodyTurnRate = 0 -- рад/с, > 0 = камера поворачивает вправо
+local pendingTurn = 0
+local lastHeadingSource = nil
+local followLastPos = nil
+local followVel = Vector3.new(0, 0, 0)
+local followMoving = false
+local lastMoveYaw = nil
+local followTurnRate = 0
+local smoothAnchor = nil
+local anchorLead = Vector3.new(0, 0, 0)
+local thirdLift = 1.5                       -- на сколько камера поднята над головой цели (3-е лицо)
+local thirdDistance = THIRD_PERSON_DISTANCE -- расстояние до цели (зависит от её размера)
+local camDistNow = THIRD_PERSON_DISTANCE    -- текущее расстояние (с учётом стен)
+local camRayParams = RaycastParams.new()
+camRayParams.FilterType = Enum.RaycastFilterType.Exclude
+local visTimer = 0
+local lastHideHead = nil
+local faceDecalCache = setmetatable({}, { __mode = "k" })
+-- Хранилище состояний для чистого возврата UI
+local savedGuiStates = {}
+local savedTransparencies = {}
+local transparencyConns = {}
+local touchGuiDescendantConns = {}
+-- Яркость (вся логика - в CamUtil.bright*, ниже)
+local brightnessLevel = 0
+-- ================= ПОИСК ЦЕЛЕЙ =================
+local dialogueKeywords = {
+"dialog", "speech", "subtitle", "caption",
+"cutscene", "convo", "narrat", "monologue", "npc",
+"hint", "tooltip", "tutorial", "notice", "notification",
+"announce", "instruction", "objective", "quest", "message",
+"story", "guide", "help", "tips"
+}
+-- Полный режим скрытия: оставляем только явные субтитры/диалоги (по названию)
+local strictDialogueKeywords = {
+"subtitle", "caption", "dialog", "speech", "cutscene", "convo", "narrat", "monologue", "hint", "tutorial"
+}
+-- Анализ интерфейса: за ОДИН проход по дереву считаем, что внутри каждого элемента есть
+-- (диалог / кнопка действия / полоса прогресса / строгий диалог). Раньше каждый вопрос обходил
+-- всё поддерево заново (квадратичная нагрузка) - из-за этого «Скрыть интерфейс» фризило.
+local HideUtil = {
+F_DIALOGUE = 1, F_ACTION = 2, F_PROGRESS = 4, F_STRICT = 8,
+hiding = false,
+sliceStart = 0,
+memo = setmetatable({}, { __mode = "k" }),
+nameCache = setmetatable({}, { __mode = "k" }),
+actionKw = { "sprint", "crouch", "slide", "jump", "run" },
+barKw = { "progress", "bar", "cooldown", "timer", "interact", "stamina", "fill", "meter", "hold",
+"indicator", "qte", "skill", "arrow", "pointer", "prompt", "minigame", "task", "repair", "hack", "fix" },
+}
+function HideUtil.newPass()
+HideUtil.memo = setmetatable({}, { __mode = "k" })
+HideUtil.sliceStart = os.clock()
+end
+-- Отдаём кадр, если работаем дольше ~4 мс подряд (нет "залипания" на телефоне).
+-- Если скрытие уже выключили - прерываем работу.
+function HideUtil.tick()
+if os.clock() - HideUtil.sliceStart > 0.004 then
+task.wait()
+HideUtil.sliceStart = os.clock()
+if not HideUtil.hiding then error("hide-aborted", 0) end
+end
+end
+function HideUtil.isSubtitleLike(inst)
+local text = inst.Text
+if #text < 6 then return false end
+local trimmed = string.gsub(text, "%s+", "")
+if #trimmed < 6 then return false end
+if inst.TextTransparency >= 0.95 then return false end
+local viewport = Camera.ViewportSize
+local size = inst.AbsoluteSize
+if viewport.X <= 0 or size.X <= 40 then return false end
+local centerX = inst.AbsolutePosition.X + size.X / 2
+return math.abs(centerX - viewport.X / 2) < viewport.X * 0.25
+end
+-- Флаги по имени (кэш, пока имя не поменялось)
+function HideUtil.nameFlags(inst)
+local name = inst.Name
+local c = HideUtil.nameCache[inst]
+if c and c.n == name then return c.f end
+local low = string.lower(name)
+local f = 0
+for _, kw in ipairs(dialogueKeywords) do
+if string.find(low, kw) then f = bit32.bor(f, 1) break end
+end
+for _, kw in ipairs(strictDialogueKeywords) do
+if string.find(low, kw, 1, true) then f = bit32.bor(f, 8) break end
+end
+for _, kw in ipairs(HideUtil.actionKw) do
+if string.find(low, kw) then f = bit32.bor(f, 2) break end
+end
+if inst:IsA("GuiObject") or inst:IsA("UIStroke") or inst:IsA("UICorner") or inst:IsA("UIGradient") then
+for _, kw in ipairs(HideUtil.barKw) do
+if string.find(low, kw) then f = bit32.bor(f, 4) break end
+end
+end
+HideUtil.nameCache[inst] = { n = name, f = f }
+return f
+end
+-- Флаги самого элемента (имя + текст)
+function HideUtil.nodeFlags(inst)
+local f = HideUtil.nameFlags(inst)
+local isLabel = inst:IsA("TextLabel")
+if isLabel or inst:IsA("TextButton") then
+if isLabel and bit32.band(f, 1) == 0 and HideUtil.isSubtitleLike(inst) then
+f = bit32.bor(f, 1)
+end
+if bit32.band(f, 2) == 0 then
+local low = string.lower(inst.Text)
+for _, kw in ipairs(HideUtil.actionKw) do
+if string.find(low, kw) then f = bit32.bor(f, 2) break end
+end
+end
+end
+return f
+end
+-- Флаги всего поддерева (включая сам элемент); результат запоминается в memo
+function HideUtil.analyze(inst, memo)
+local m = memo[inst]
+if m then return m end
+local f = HideUtil.nodeFlags(inst)
+for _, c in ipairs(inst:GetChildren()) do
+f = bit32.bor(f, HideUtil.analyze(c, memo))
+end
+memo[inst] = f
+HideUtil.tick()
+return f
+end
+function HideUtil.has(inst, flag)
+return bit32.band(HideUtil.analyze(inst, HideUtil.memo), flag) ~= 0
+end
+-- Свежий (без кэша) результат: для проверок из событий
+function HideUtil.freshFlags(inst)
+return HideUtil.analyze(inst, setmetatable({}, { __mode = "k" }))
+end
+local function isDialogueRelated(instance)
+return bit32.band(HideUtil.nodeFlags(instance), 1) ~= 0
+end
+local function containsDialogue(parent)
+return HideUtil.has(parent, 1)
+end
+local function isStrictDialogueName(instance)
+return bit32.band(HideUtil.nameFlags(instance), 8) ~= 0
+end
+local function containsStrictDialogue(parent)
+return HideUtil.has(parent, 8)
+end
+local monsterKeywords = {
+"cat", "npc", "pet", "intruder", "guest", "monster",
+"entity", "killer", "stalker", "demon", "beast", "locust", "chaser", "dummy",
+"mutant", "zombie", "neighbor", "figure", "unknown", "stranger", "guy",
+"man", "woman", "girl", "boy", "person", "human", "bot", "enemy", "guard", "mix",
+"alien", "green", "ufo", "watcher", "creep", "screamer", "jumpscare",
+"ghost", "phantom", "spirit", "shade", "dark", "black", "spook", "shadow",
+"toilet", "skibidi", "wc", "tub", "bath",
+"mouse", "mice", "mickey", "myriagone", "boss", "creature", "anomaly", "animatronic", "clown", "nightmare"
+}
+-- Модель с анимационным ригом (суставы Motor6D, Animator или кости скин-меша)
+local function hasRig(obj)
+return obj:FindFirstChildWhichIsA("Animator", true) ~= nil
+or obj:FindFirstChildWhichIsA("Motor6D", true) ~= nil
+or obj:FindFirstChildWhichIsA("Bone", true) ~= nil
+end
+local function isValidTarget(obj, deep)
+if not obj:IsA("Model") then return false end
+-- Свой персонаж никогда не является целью
+local myChar = LocalPlayer.Character
+if obj == myChar or (myChar and obj:IsDescendantOf(myChar)) then return false end
+if Players:GetPlayerFromCharacter(obj) then return true end
+local hasParts = obj:FindFirstChildWhichIsA("BasePart", true)
+if not hasParts then return false end
+if obj:FindFirstChildOfClass("Humanoid") then return true end
+if obj:FindFirstChildOfClass("AnimationController") then return true end
+if deep and hasRig(obj) then return true end
+local nameLow = string.lower(obj.Name)
+local match = false
+for _, kw in ipairs(monsterKeywords) do
+if string.find(nameLow, kw) then
+match = true
+break
+end
+end
+if match then
+if obj:FindFirstChild("Head") or obj:FindFirstChild("UpperTorso") or obj:FindFirstChild("HumanoidRootPart") or obj:FindFirstChild("head") or obj:FindFirstChild("Torso") then
+return true
+end
+end
+if obj:FindFirstChild("Head") or obj:FindFirstChild("UpperTorso") or obj:FindFirstChild("HumanoidRootPart") then
+return true
+end
+return false
+end
+-- ================= КАМЕРА "НАД СПИНОЙ" =================
+-- Для монстров без головы/торса в привычных названиях (бабуины и т.п.): раньше камера
+-- цеплялась за случайную деталь (нижнюю руку) и смотрела в пол. Теперь в режиме "Слежка"
+-- камера берёт верхнюю точку модели над её основным телом (затылок/спина) и смотрит сверху-сзади.
+-- Всё собрано в одну таблицу, чтобы не превышать лимит локальных переменных Luau (200).
+local CamUtil = {
+bodyCache = setmetatable({}, { __mode = "k" }),
+backCache = setmetatable({}, { __mode = "k" }),
+}
+function CamUtil.isHead(part)
+return part ~= nil and string.lower(part.Name) == "head"
+end
+function CamUtil.isStandardPart(part)
+if not part then return false end
+local low = string.lower(part.Name)
+return low == "head" or low == "uppertorso" or low == "torso" or low == "humanoidrootpart"
+end
+-- Самая массивная видимая деталь модели - это тело (торс), а не рука или нога
+function CamUtil.getBodyPart(model)
+if not model or not model:IsA("Model") then return nil end
+local cached = CamUtil.bodyCache[model]
+if cached and cached.Parent and cached:IsDescendantOf(model) then return cached end
+local best, bestVol = nil, -1
+for pass = 1, 2 do
+for _, d in ipairs(model:GetDescendants()) do
+if d:IsA("BasePart") and (pass == 2 or d.Transparency < 0.95) then
+local s = d.Size
+local vol = s.X * s.Y * s.Z
+if vol > bestVol then best, bestVol = d, vol end
+end
+end
+if best then break end
+end
+CamUtil.bodyCache[model] = best
+return best
+end
+-- Точка над спиной: X/Z - тело модели, Y - самая верхняя видимая точка модели.
+-- Возвращает позицию и высоту модели (или nil, если считать нечего).
+function CamUtil.getBackAnchor(model, focus)
+if not model or not model:IsA("Model") then return nil end
+local now = os.clock()
+local c = CamUtil.backCache[model]
+if not c or not c.ref or not c.ref.Parent or now - c.t > 0.3 then
+c = c or {}
+c.t = now
+local body = CamUtil.getBodyPart(model)
+local ref = (body and body.Parent) and body or focus
+if not ref or not ref.Parent then
+CamUtil.backCache[model] = nil
+return nil
+end
+-- список деталей модели обновляем раз в 3 секунды, высоту считаем по готовому списку
+if not c.parts or now - (c.partsT or 0) > 3 then
+c.partsT = now
+c.parts = {}
+for _, d in ipairs(model:GetDescendants()) do
+if d:IsA("BasePart") and d.Transparency < 0.95 then c.parts[#c.parts + 1] = d end
+end
+if #c.parts == 0 then
+for _, d in ipairs(model:GetDescendants()) do
+if d:IsA("BasePart") then c.parts[#c.parts + 1] = d end
+end
+end
+end
+local topY, botY = -math.huge, math.huge
+for _, d in ipairs(c.parts) do
+if d.Parent then
+local cf, sz = d.CFrame, d.Size
+local half = 0.5 * (math.abs(cf.XVector.Y) * sz.X
++ math.abs(cf.YVector.Y) * sz.Y + math.abs(cf.ZVector.Y) * sz.Z)
+local y = cf.Position.Y
+if y + half > topY then topY = y + half end
+if y - half < botY then botY = y - half end
+end
+end
+if topY == -math.huge then
+CamUtil.backCache[model] = nil
+return nil
+end
+c.ref = ref
+c.topOff = topY - ref.Position.Y
+c.height = math.max(topY - botY, 1)
+CamUtil.backCache[model] = c
+end
+local p = c.ref.Position
+return Vector3.new(p.X, p.Y + c.topOff, p.Z), c.height
+end
+-- ===== Камера на груди (1-е лицо для бабуинов и монстров без обычной головы) =====
+CamUtil.chestMode = "auto" -- auto / on / off
+CamUtil.extraDone = {}
+CamUtil.insideHidden = setmetatable({}, { __mode = "k" })
+CamUtil.headKw = { "head", "face", "eye", "jaw", "mouth", "teeth", "tooth", "skull", "ear", "nose",
+"hair", "hat", "mask", "brow", "tongue", "snout", "muzzle", "horn" }
+CamUtil.limbKw = { "arm", "hand", "finger", "palm", "claw", "shoulder", "elbow", "wrist",
+"leg", "foot", "torso", "chest", "body", "root" }
+function CamUtil.useChest(model, focus)
+local m = CamUtil.chestMode
+if m == "on" then return true end
+if m == "off" then return false end
+if not CamUtil.isHead(focus) then return true end
+local n = string.lower(model.Name)
+for _, kw in ipairs({ "baboon", "gorilla", "monkey" }) do
+if string.find(n, kw, 1, true) then return true end
+end
+return false
+end
+-- Точка на груди: высота - доля роста модели, вперёд - к передней грани тела
+function CamUtil.getChestPoint(model, focus, fwd, push)
+local top, h = CamUtil.getBackAnchor(model, focus)
+local c = CamUtil.backCache[model]
+local ref = c and c.ref
+if not top or not ref or not ref.Parent then return nil end
+local y = (top.Y - h) + h * CHEST.HEIGHT
+local p = ref.Position
+local pos = Vector3.new(p.X, y, p.Z)
+local flat = Vector3.new(fwd.X, 0, fwd.Z)
+if flat.Magnitude > 0.05 then
+flat = flat.Unit
+local cf, s = ref.CFrame, ref.Size
+local half = 0.5 * (math.abs(flat:Dot(cf.RightVector)) * s.X
++ math.abs(flat:Dot(cf.UpVector)) * s.Y
++ math.abs(flat:Dot(cf.LookVector)) * s.Z)
+pos = pos + flat * (half * CHEST.FORWARD + (push or 0))
+end
+return pos
+end
+-- Часть головы? Руки/ноги/тело по имени никогда не скрываем; остальное - по высоте
+function CamUtil.isChestHead(part, chest)
+local low = string.lower(part.Name)
+for _, kw in ipairs(CamUtil.limbKw) do
+if string.find(low, kw, 1, true) then return false end
+end
+for _, kw in ipairs(CamUtil.headKw) do
+if string.find(low, kw, 1, true) then return true end
+end
+if chest.body then
+if part == chest.body then return false end
+if part.Size.Magnitude >= chest.body.Size.Magnitude * 0.8 then return false end
+end
+return part.Position.Y > chest.limitY
+end
+-- Угол поворота тела вокруг вертикали. Если "вперёд" у детали смотрит вверх/вниз (ползущий или
+-- лежащий монстр), берём другую, более горизонтальную ось - иначе камера не видела поворотов.
+-- Второе значение true, если ось сменилась (тогда разницу за этот кадр не считаем).
+function CamUtil.bodyYaw(part)
+local cf = part.CFrame
+local idx = CamUtil.yawAxis or 1
+local v = (idx == 1) and cf.LookVector or ((idx == 2) and cf.RightVector or cf.UpVector)
+local changed = false
+if v.X * v.X + v.Z * v.Z < 0.12 then
+local best, bestM = idx, -1
+for i = 1, 3 do
+local a = (i == 1) and cf.LookVector or ((i == 2) and cf.RightVector or cf.UpVector)
+local m = a.X * a.X + a.Z * a.Z
+if m > bestM then best, bestM = i, m end
+end
+if best ~= idx then
+idx = best
+CamUtil.yawAxis = best
+changed = true
+v = (idx == 1) and cf.LookVector or ((idx == 2) and cf.RightVector or cf.UpVector)
+end
+end
+return math.atan2(-v.X, -v.Z), changed
+end
+-- Точка, из которой смотрим (голова/глаза), с запасными вариантами для любых NPC
+local function getFocusPart(model)
+if not model or not model.Parent then return nil end
+if model:IsA("BasePart") then return model end
+local head = model:FindFirstChild("Head") or model:FindFirstChild("head")
+if head and head:IsA("BasePart") then return head end
+local hum = model:FindFirstChildOfClass("Humanoid")
+if hum and hum.RootPart then return hum.RootPart end
+for _, name in ipairs({"UpperTorso", "Torso", "HumanoidRootPart"}) do
+local p = model:FindFirstChild(name)
+if p and p:IsA("BasePart") then return p end
+end
+return model.PrimaryPart or model:FindFirstChildWhichIsA("BasePart", true)
+end
+-- Часть, по которой определяем, куда "лицом" повёрнут NPC
+local function getFacingPart(model)
+local hum = model:FindFirstChildOfClass("Humanoid")
+if hum and hum.RootPart then return hum.RootPart end
+local hrp = model:FindFirstChild("HumanoidRootPart")
+if hrp and hrp:IsA("BasePart") then return hrp end
+local focus = getFocusPart(model)
+-- Модель без головы/торса по привычным названиям: берём основное тело, а не качающуюся руку
+if focus and model:IsA("Model") and not CamUtil.isStandardPart(focus) then
+local body = CamUtil.getBodyPart(model)
+if body then return body end
+end
+return focus
+end
+-- Кэш "точки фокуса" и "части лицом" для текущей цели: раньше они искались заново каждый кадр.
+-- Обновляется раз в секунду или если деталь пропала.
+function CamUtil.cachedFocus(model)
+local c = CamUtil.fc
+local now = os.clock()
+if c and c.model == model and c.focus and c.focus.Parent and now - c.t < 1 then
+return c.focus, c.facing
+end
+local focus = getFocusPart(model)
+local facing = getFacingPart(model)
+CamUtil.fc = { model = model, focus = focus, facing = facing, t = now }
+return focus, facing
+end
+-- ===== Поиск монстров без Humanoid/рига =====
+CamUtil.strongKw = { "mouse", "mickey", "myriagone", "monster", "boss", "killer", "entity",
+"creature", "anomaly", "enemy", "animatronic", "chaser", "goof" }
+function CamUtil.strongName(obj)
+local n = string.lower(obj.Name)
+for _, kw in ipairs(CamUtil.strongKw) do
+if string.find(n, kw, 1, true) then return true end
+end
+return false
+end
+-- Не ваш персонаж и не другой игрок
+function CamUtil.isNotMine(obj)
+local myChar = LocalPlayer.Character
+if myChar and (obj == myChar or obj:IsDescendantOf(myChar)) then return false end
+if obj:IsA("Model") and Players:GetPlayerFromCharacter(obj) then return false end
+return true
+end
+-- ===== Камера на спине + наклон камеры вместе с телом цели =====
+CamUtil.backMode = "auto" -- auto / on / off
+CamUtil.noclipMode = "off" -- off / smart / classic
+CamUtil.manualBlocks = {}
+CamUtil.disabledGuis = setmetatable({}, { __mode = "k" })
+CamUtil.forceHidden = setmetatable({}, { __mode = "k" })
+CamUtil.ghost = setmetatable({}, { __mode = "k" })
+CamUtil.tiltAxes = { Vector3.xAxis, -Vector3.xAxis, Vector3.yAxis, -Vector3.yAxis, Vector3.zAxis, -Vector3.zAxis }
+function CamUtil.useBack(model, focus)
+local m = CamUtil.backMode
+if m == "on" then return true end
+if m == "off" then return false end
+if not CamUtil.isHead(focus) then return true end
+return CamUtil.strongName(model)
+end
+-- Наклон тела цели (вперёд/назад/вбок) относительно "нормальной" вертикали тела.
+-- Возвращает поворот камеры и точку вращения (центр тела).
+function CamUtil.stepTilt(dt, model, fallback)
+local body = CamUtil.getBodyPart(model) or fallback
+if not body or not body.Parent then return nil end
+local cf = body.CFrame
+local T = CamUtil.tilt
+if not T or T.body ~= body then
+-- запоминаем ось тела, которая сейчас ближе всего к вертикали
+local best, bestDot = Vector3.yAxis, -2
+for _, ax in ipairs(CamUtil.tiltAxes) do
+local d = cf:VectorToWorldSpace(ax).Y
+if d > bestDot then best, bestDot = ax, d end
+end
+T = { body = body, rest = best, rot = CFrame.new(), angle = 0 }
+CamUtil.tilt = T
+end
+local function upAndAngle()
+local up = cf:VectorToWorldSpace(T.rest)
+return up, math.acos(math.clamp(up.Y, -1, 1))
+end
+-- "покой" тела подстраивается: быстро, когда оно почти вертикально, и медленно всегда
+local _, angle0 = upAndAngle()
+local rate = (angle0 < CHEST.TILT_REST_MAX) and 3 or (1 / CHEST.TILT_REST_TIME)
+local curLocal = cf:VectorToObjectSpace(Vector3.yAxis)
+local blended = T.rest:Lerp(curLocal, 1 - math.exp(-dt * rate))
+if blended.Magnitude > 0.1 then T.rest = blended.Unit end
+local up, angle = upAndAngle()
+local axis = Vector3.yAxis:Cross(up)
+local target = CFrame.new()
+if axis.Magnitude > 1e-4 then
+target = CFrame.fromAxisAngle(axis.Unit, math.min(angle, CHEST.TILT_MAX) * CHEST.TILT_STRENGTH)
+end
+T.rot = T.rot:Lerp(target, 1 - math.exp(-dt * CHEST.TILT_SMOOTH))
+T.angle = angle
+return T.rot, cf.Position
+end
+-- Точка на спине тела: высота - доля роста модели, назад - к задней грани тела.
+-- Размеры "в покое" не пересчитываем, пока тело наклонено (иначе наклон учитывался бы дважды).
+function CamUtil.getBackMount(model, focus, fwd)
+local top, h = CamUtil.getBackAnchor(model, focus)
+local c = CamUtil.backCache[model]
+local ref = c and c.ref
+if not top or not ref or not ref.Parent then return nil end
+local flat = Vector3.new(fwd.X, 0, fwd.Z)
+if flat.Magnitude < 0.05 then flat = Vector3.new(0, 0, -1) else flat = flat.Unit end
+local T = CamUtil.tilt
+local leaning = T and T.angle and T.angle > CHEST.TILT_REST_MAX
+local rest = CamUtil.backRest
+if not rest or rest.model ~= model or not leaning then
+local cf, s = ref.CFrame, ref.Size
+local half = 0.5 * (math.abs(flat:Dot(cf.RightVector)) * s.X
++ math.abs(flat:Dot(cf.UpVector)) * s.Y
++ math.abs(flat:Dot(cf.LookVector)) * s.Z)
+local newBack = half * CHEST.BACK_INSET
+local newOff = (top.Y - h) + h * CHEST.BACK_HEIGHT - ref.Position.Y
+if rest and rest.model == model then
+-- плавно, чтобы взмахи рук не качали камеру по высоте
+rest.back = rest.back + (newBack - rest.back) * 0.08
+rest.off = rest.off + (newOff - rest.off) * 0.08
+else
+rest = { model = model, back = newBack, off = newOff }
+CamUtil.backRest = rest
+end
+end
+local right = flat:Cross(Vector3.yAxis)
+local rel = Vector3.new(0, rest.off, 0) - flat * rest.back + right * CHEST.BACK_SIDE
+return ref.Position + rel, ref.Position
+end
+-- ===== Яркость: свет, пост-эффекты игры (затемнение, туман) и подсветка вокруг камеры =====
+CamUtil.fx = { saved = {}, lighting = nil, part = nil, light = nil, conn = nil, level = 0 }
+CamUtil.lightProps = { "Ambient", "OutdoorAmbient", "Brightness", "FogStart", "FogEnd", "GlobalShadows",
+"ClockTime", "ExposureCompensation", "EnvironmentDiffuseScale", "EnvironmentSpecularScale" }
+CamUtil.brightLevels = {
+-- "Мягкий хоррор": заметно светлее стандарта, но атмосфера, туман, тени и время суток игры остаются
+[1] = { soft = true, amb = 75, bri = 1.5, exp = 0.35, cc = 0.03, atm = 0.8, lr = 28, lb = 0.45 },
+[2] = { amb = 110, bri = 2, exp = 0.6, cc = 0.04, atm = 0.6, lr = 0,  lb = 0 },
+[3] = { amb = 190, bri = 3, exp = 1.5, cc = 0.12, atm = 0.25, lr = 45, lb = 1.2 },
+[4] = { amb = 255, bri = 5, exp = 2.8, cc = 0.25, atm = 0,    lr = 60, lb = 2.5 },
+}
+function CamUtil.fxSave(inst)
+local fx = CamUtil.fx
+if fx.saved[inst] then return fx.saved[inst] end
+local rec
+if inst:IsA("ColorCorrectionEffect") then
+rec = { Brightness = inst.Brightness, Contrast = inst.Contrast }
+elseif inst:IsA("Atmosphere") then
+rec = { Density = inst.Density, Haze = inst.Haze }
+elseif inst:IsA("DepthOfFieldEffect") then
+rec = { Enabled = inst.Enabled }
+else
+return nil
+end
+fx.saved[inst] = rec
+return rec
+end
+function CamUtil.brightSave()
+local fx = CamUtil.fx
+fx.lighting = {}
+for _, prop in ipairs(CamUtil.lightProps) do
+pcall(function() fx.lighting[prop] = Lighting[prop] end)
+end
+end
+function CamUtil.brightRestore()
+local fx = CamUtil.fx
+if fx.conn then fx.conn:Disconnect() fx.conn = nil end
+if fx.lighting then
+for prop, value in pairs(fx.lighting) do
+pcall(function() Lighting[prop] = value end)
+end
+fx.lighting = nil
+end
+for inst, rec in pairs(fx.saved) do
+if inst.Parent then
+for prop, value in pairs(rec) do
+pcall(function() inst[prop] = value end)
+end
+end
+end
+fx.saved = {}
+if fx.part then pcall(function() fx.part:Destroy() end) end
+fx.part, fx.light, fx.level = nil, nil, 0
+end
+function CamUtil.brightApply(level, scan)
+local L = CamUtil.brightLevels[level]
+local fx = CamUtil.fx
+if not L then return end
+local function setL(prop, value)
+local ok, cur = pcall(function() return Lighting[prop] end)
+if ok and cur ~= value then pcall(function() Lighting[prop] = value end) end
+end
+local amb = Color3.fromRGB(L.amb, L.amb, L.amb)
+if not L.soft then
+setL("GlobalShadows", false)
+setL("ClockTime", 14)
+setL("FogStart", 100000)
+setL("FogEnd", 1000000)
+end
+setL("Ambient", amb)
+setL("OutdoorAmbient", amb)
+setL("Brightness", L.bri)
+setL("ExposureCompensation", L.exp)
+setL("EnvironmentDiffuseScale", 1)
+setL("EnvironmentSpecularScale", 1)
+-- Эффекты игры (затемнение, туман, размытие глубины) - несколько раз в секунду
+if scan then
+local function fix(inst)
+local rec = CamUtil.fxSave(inst)
+if not rec then return end
+if inst:IsA("ColorCorrectionEffect") then
+if L.soft then
+inst.Brightness = rec.Brightness * 0.5 + L.cc -- затемнение игры ослабляется вдвое
+inst.Contrast = rec.Contrast
+else
+inst.Brightness = math.max(rec.Brightness, 0) + L.cc
+inst.Contrast = math.min(rec.Contrast, 0.1)
+end
+elseif inst:IsA("Atmosphere") then
+inst.Density = rec.Density * L.atm
+inst.Haze = rec.Haze * L.atm
+elseif inst:IsA("DepthOfFieldEffect") then
+if level >= 2 then inst.Enabled = false end
+end
+end
+for _, inst in ipairs(Lighting:GetDescendants()) do pcall(fix, inst) end
+for _, inst in ipairs(Camera:GetChildren()) do pcall(fix, inst) end
+end
+-- Подсветка вокруг камеры: освещает тёмные комнаты там, куда вы смотрите
+if L.lr > 0 then
+if not fx.part or not fx.part.Parent then
+local part = Instance.new("Part")
+part.Name = "DirectorLight"
+part.Anchored = true
+part.CanCollide = false
+part.CanQuery = false
+part.CanTouch = false
+part.Transparency = 1
+part.Size = Vector3.new(0.2, 0.2, 0.2)
+local light = Instance.new("PointLight")
+light.Shadows = false
+light.Color = Color3.new(1, 1, 1)
+light.Parent = part
+part.CFrame = Camera.CFrame
+part.Parent = Workspace
+fx.part, fx.light = part, light
+end
+fx.light.Range = L.lr
+fx.light.Brightness = L.lb
+elseif fx.part then
+pcall(function() fx.part:Destroy() end)
+fx.part, fx.light = nil, nil
+end
+end
+function CamUtil.brightStart(level)
+local fx = CamUtil.fx
+if not fx.lighting then CamUtil.brightSave() end
+fx.level = level
+CamUtil.brightApply(level, true)
+if fx.conn then return end
+local acc = 0
+-- каждый кадр возвращаем наши значения, даже если игра сама меняет свет
+fx.conn = RunService.Heartbeat:Connect(function(dt)
+acc = acc + dt
+local scan = acc > 0.1
+if scan then acc = 0 end
+CamUtil.brightApply(fx.level, scan)
+if fx.part and fx.part.Parent then fx.part.CFrame = Camera.CFrame end
+end)
+end
+-- Список целей: сначала настоящие персонажи/монстры (с Humanoid), потом остальные;
+-- внутри группы - ближайшие к вам. Предметы с анимацией попадают в конец списка.
+local function collectTargets()
+local function priority(obj)
+if not Players:GetPlayerFromCharacter(obj) and obj:FindFirstChildOfClass("Humanoid") then return 1 end
+if CamUtil.strongName(obj) and not Players:GetPlayerFromCharacter(obj) then return 1.5 end
+local hasBody = obj:FindFirstChild("Head") or obj:FindFirstChild("head")
+or obj:FindFirstChild("UpperTorso") or obj:FindFirstChild("Torso")
+or obj:FindFirstChild("HumanoidRootPart")
+local nameLow = string.lower(obj.Name)
+local nameMatch = false
+for _, kw in ipairs(monsterKeywords) do
+if string.find(nameLow, kw) then nameMatch = true break end
+end
+if nameMatch and hasBody then return 2 end
+if Players:GetPlayerFromCharacter(obj) then return 3 end
+if hasBody then return 4 end
+if obj:FindFirstChildOfClass("AnimationController") or hasRig(obj) then return 5 end
+return 6
+end
+local found, set, info = {}, {}, {}
+local scanned = 0
+for _, obj in ipairs(Workspace:GetDescendants()) do
+scanned = scanned + 1
+if scanned % 1500 == 0 then task.wait() end
+if obj:IsA("Model") and isValidTarget(obj, true) then
+set[obj] = true
+table.insert(found, obj)
+info[obj] = { p = priority(obj), d = math.huge }
+elseif obj:IsA("Model") and CamUtil.strongName(obj) and CamUtil.isNotMine(obj)
+and obj:FindFirstChildWhichIsA("BasePart", true) then
+-- модель с "монстровым" названием без Humanoid/рига
+set[obj] = true
+table.insert(found, obj)
+info[obj] = { p = 1.5, d = math.huge }
+end
+end
+-- Универсальный поиск: кастомные монстры без Humanoid/рига находятся по ДВИЖЕНИЮ
+-- (снимаем положения деталей, ждём 0.4 с, смотрим, чьи детали сдвинулись)
+do
+local function hasFoundAncestor(inst)
+local a = inst.Parent
+while a and a ~= Workspace do
+if set[a] then return true end
+a = a.Parent
+end
+return false
+end
+local function ownerOf(part)
+local best, node = nil, part.Parent
+while node and node ~= Workspace do
+if node:IsA("Model") then
+local okE, ext = pcall(function() return node:GetExtentsSize() end)
+if okE and ext.Magnitude < 70 then best = node else break end
+end
+node = node.Parent
+end
+return best
+end
+local sampleParts, samplePos, sn, cnt = {}, {}, 0, 0
+for _, d in ipairs(Workspace:GetDescendants()) do
+cnt = cnt + 1
+if cnt % 2000 == 0 then task.wait() end
+if d:IsA("BasePart") and d.Size.Magnitude < 60 and d.Transparency < 0.98 then
+sn = sn + 1
+sampleParts[sn] = d
+samplePos[sn] = d.Position
+end
+end
+task.wait(0.4)
+local movedOwners = {}
+for i = 1, sn do
+local d = sampleParts[i]
+if d.Parent and (d.Position - samplePos[i]).Magnitude > 0.6 then
+local owner = ownerOf(d)
+if owner then
+movedOwners[owner] = true
+elseif d:IsA("MeshPart") and not d:FindFirstAncestorOfClass("Model") then
+movedOwners[d] = true
+end
+end
+end
+for owner in pairs(movedOwners) do
+if owner.Parent and not set[owner] and CamUtil.isNotMine(owner) and not hasFoundAncestor(owner) then
+local okE, ext = pcall(function()
+if owner:IsA("Model") then return owner:GetExtentsSize() end
+return owner.Size
+end)
+if okE and ext.Y >= 3 then
+set[owner] = true
+table.insert(found, owner)
+info[owner] = { p = 1.8, d = math.huge }
+end
+end
+end
+-- Совсем ничего не нашли: берём любые крупные модели рядом (последний шанс)
+if #found == 0 then
+local cnt2 = 0
+for _, obj in ipairs(Workspace:GetDescendants()) do
+cnt2 = cnt2 + 1
+if cnt2 % 1500 == 0 then task.wait() end
+if obj:IsA("Model") and CamUtil.isNotMine(obj) and obj:FindFirstChildWhichIsA("BasePart") then
+local okE, ext = pcall(function() return obj:GetExtentsSize() end)
+if okE and ext.Y >= 3 and ext.Magnitude < 60 then
+set[obj] = true
+table.insert(found, obj)
+info[obj] = { p = 6, d = math.huge }
+end
+end
+end
+end
+end
+-- Убираем лишнее: вложенные части персонажа и большие контейнеры (карта, группы) с персонажем внутри
+local drop = {}
+for _, obj in ipairs(found) do
+local ancestor = obj.Parent
+while ancestor and ancestor ~= Workspace do
+if set[ancestor] then
+if info[ancestor].p <= info[obj].p then drop[obj] = true end
+if info[obj].p < info[ancestor].p then drop[ancestor] = true end
+end
+ancestor = ancestor.Parent
+end
+end
+local list = {}
+for _, obj in ipairs(found) do
+if not drop[obj] then table.insert(list, obj) end
+end
+local origin = Camera.CFrame.Position
+local myChar = LocalPlayer.Character
+local myRoot = myChar and myChar:FindFirstChild("HumanoidRootPart")
+if myRoot then origin = myRoot.Position end
+for _, obj in ipairs(list) do
+local part = getFocusPart(obj)
+info[obj].d = part and (part.Position - origin).Magnitude or math.huge
+end
+table.sort(list, function(a, b)
+local x, y = info[a], info[b]
+if x.p ~= y.p then return x.p < y.p end
+return x.d < y.d
+end)
+targetList = list
+end
+-- ================= ИНТЕРФЕЙС =================
+local ScreenGui = Instance.new("ScreenGui")
+ScreenGui.Name = "CinematicStudioMobileUI"
+ScreenGui.ResetOnSpawn = false
+ScreenGui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+ScreenGui.DisplayOrder = 9999999
+local uiParent = LocalPlayer:WaitForChild("PlayerGui")
+pcall(function() if gethui then uiParent = gethui() end end)
+ScreenGui.Parent = uiParent
+ScreenGui:GetPropertyChangedSignal("Enabled"):Connect(function()
+if not ScreenGui.Enabled then ScreenGui.Enabled = true end
+end)
+-- Оверлей "управление как в игре" (кнопки на весь экран, ниже меню по порядку)
+local OverlayGui = Instance.new("ScreenGui")
+OverlayGui.Name = "DirectorControlsOverlay"
+OverlayGui.ResetOnSpawn = false
+OverlayGui.IgnoreGuiInset = true
+OverlayGui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+OverlayGui.DisplayOrder = 9999998
+OverlayGui.Parent = uiParent
+OverlayGui:GetPropertyChangedSignal("Enabled"):Connect(function()
+if not OverlayGui.Enabled then OverlayGui.Enabled = true end
+end)
+local MainFrame = Instance.new("Frame")
+MainFrame.Name = "MainFrame"
+MainFrame.Size = UDim2.new(0, 220, 0, 340)
+MainFrame.Position = UDim2.new(0.05, 0, 0.2, 0)
+MainFrame.BackgroundColor3 = Color3.fromRGB(20, 20, 24)
+MainFrame.BorderSizePixel = 0
+MainFrame.Active = true
+MainFrame.Draggable = true
+MainFrame.ClipsDescendants = true
+MainFrame.Parent = ScreenGui
+local UICorner = Instance.new("UICorner")
+UICorner.CornerRadius = UDim.new(0, 8)
+UICorner.Parent = MainFrame
+local Title = Instance.new("TextLabel")
+Title.Size = UDim2.new(1, -45, 0, 26)
+Title.Position = UDim2.new(0, 10, 0, 2)
+Title.BackgroundTransparency = 1
+Title.Text = "🎥 РЕЖИССЕР"
+Title.TextColor3 = Color3.fromRGB(255, 255, 255)
+Title.TextSize = 13
+Title.TextXAlignment = Enum.TextXAlignment.Left
+Title.Font = Enum.Font.GothamBold
+Title.Parent = MainFrame
+-- Название игры / режима (автоопределение, запасной вариант "He ate them")
+local GameLabel = Instance.new("TextLabel")
+GameLabel.Name = "GameLabel"
+GameLabel.Size = UDim2.new(1, -20, 0, 16)
+GameLabel.Position = UDim2.new(0, 10, 0, 27)
+GameLabel.BackgroundTransparency = 1
+GameLabel.Text = "🎮 " .. FALLBACK_GAME_NAME
+GameLabel.TextColor3 = Color3.fromRGB(120, 200, 255)
+GameLabel.TextSize = 11
+GameLabel.TextXAlignment = Enum.TextXAlignment.Left
+GameLabel.TextTruncate = Enum.TextTruncate.AtEnd
+GameLabel.Font = Enum.Font.GothamMedium
+GameLabel.Parent = MainFrame
+local gameNameDetected = false
+task.spawn(function()
+local ok, info = pcall(function()
+return MarketplaceService:GetProductInfo(game.PlaceId)
+end)
+if ok and type(info) == "table" and type(info.Name) == "string" and info.Name ~= "" then
+GameLabel.Text = "🎮 " .. info.Name
+gameNameDetected = true
+end
+end)
+local MinimizeBtn = Instance.new("TextButton")
+MinimizeBtn.Name = "MinimizeBtn"
+MinimizeBtn.Size = UDim2.new(0, 30, 0, 24)
+MinimizeBtn.Position = UDim2.new(1, -35, 0, 4)
+MinimizeBtn.BackgroundColor3 = Color3.fromRGB(35, 35, 42)
+MinimizeBtn.TextColor3 = Color3.fromRGB(220, 220, 230)
+MinimizeBtn.Text = "—"
+MinimizeBtn.Font = Enum.Font.GothamBold
+MinimizeBtn.TextSize = 14
+MinimizeBtn.Parent = MainFrame
+Instance.new("UICorner", MinimizeBtn).CornerRadius = UDim.new(0, 4)
+-- Две вкладки: «Камера» и «Управление». Содержимое каждой вкладки прокручивается.
+local TabBar = Instance.new("Frame")
+TabBar.Name = "TabBar"
+TabBar.Size = UDim2.new(1, -16, 0, 24)
+TabBar.Position = UDim2.new(0, 8, 0, 46)
+TabBar.BackgroundTransparency = 1
+TabBar.Parent = MainFrame
+local function makeScrollContainer(name)
+local sf = Instance.new("ScrollingFrame")
+sf.Name = name
+sf.Size = UDim2.new(1, -16, 1, -80)
+sf.Position = UDim2.new(0, 8, 0, 74)
+sf.BackgroundTransparency = 1
+sf.BorderSizePixel = 0
+sf.ScrollBarThickness = 3
+sf.ScrollBarImageColor3 = Color3.fromRGB(120, 120, 135)
+sf.CanvasSize = UDim2.new(0, 0, 0, 0)
+sf.AutomaticCanvasSize = Enum.AutomaticSize.Y
+sf.ScrollingDirection = Enum.ScrollingDirection.Y
+sf.Parent = MainFrame
+local list = Instance.new("UIListLayout")
+list.SortOrder = Enum.SortOrder.LayoutOrder
+list.Padding = UDim.new(0, 5)
+list.Parent = sf
+return sf
+end
+local Container = makeScrollContainer("Container")   -- вкладка «Камера»
+local Container2 = makeScrollContainer("Container2") -- вкладка «Управление»
+Container2.Visible = false
+do
+local tabs = {
+{ text = "📷 Камера", frame = Container },
+{ text = "🎮 Управление", frame = Container2 },
+}
+local tabButtons = {}
+local function selectTab(index)
+for i, t in ipairs(tabs) do
+t.frame.Visible = (i == index)
+tabButtons[i].BackgroundColor3 = (i == index) and Color3.fromRGB(50, 90, 160) or COLOR_OFF
+end
+end
+for i, t in ipairs(tabs) do
+local b = Instance.new("TextButton")
+b.Name = "Tab" .. tostring(i)
+b.Size = UDim2.new(0.5, -2, 1, 0)
+b.Position = UDim2.new((i - 1) * 0.5, (i - 1) * 4, 0, 0)
+b.BackgroundColor3 = COLOR_OFF
+b.TextColor3 = Color3.fromRGB(235, 235, 245)
+b.Text = t.text
+b.Font = Enum.Font.GothamBold
+b.TextSize = 11
+Instance.new("UICorner", b).CornerRadius = UDim.new(0, 6)
+b.MouseButton1Click:Connect(function() selectTab(i) end)
+b.Parent = TabBar
+tabButtons[i] = b
+end
+selectTab(1)
+end
+local RestoreBtn = Instance.new("TextButton")
+RestoreBtn.Size = UDim2.new(0, 40, 0, 40)
+RestoreBtn.Position = UDim2.new(0.85, 0, 0.1, 0)
+RestoreBtn.BackgroundColor3 = Color3.fromRGB(30, 30, 35)
+RestoreBtn.Text = "👁️"
+RestoreBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+RestoreBtn.TextSize = 20
+RestoreBtn.BackgroundTransparency = 0.3
+RestoreBtn.ZIndex = 999999
+RestoreBtn.Visible = false
+RestoreBtn.Parent = ScreenGui
+Instance.new("UICorner", RestoreBtn).CornerRadius = UDim.new(1, 0)
+local isDragging = false
+local dragStartPos = nil
+local dragStartMousePos = nil
+local hasMoved = false
+RestoreBtn.InputBegan:Connect(function(input)
+if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+isDragging = true
+hasMoved = false
+dragStartPos = RestoreBtn.Position
+dragStartMousePos = input.Position
+end
+end)
+RestoreBtn.InputChanged:Connect(function(input)
+if isDragging and (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch) then
+local delta = input.Position - dragStartMousePos
+if delta.Magnitude > 5 then hasMoved = true end
+RestoreBtn.Position = UDim2.new(dragStartPos.X.Scale, dragStartPos.X.Offset + delta.X, dragStartPos.Y.Scale, dragStartPos.Y.Offset + delta.Y)
+end
+end)
+local layoutCounter = 0
+local function nextOrder()
+layoutCounter = layoutCounter + 1
+return layoutCounter
+end
+local function createButton(name, text, callback)
+local btn = Instance.new("TextButton")
+btn.Name = name
+btn.Size = UDim2.new(1, 0, 0, 28)
+btn.BackgroundColor3 = COLOR_OFF
+btn.TextColor3 = Color3.fromRGB(220, 220, 230)
+btn.Text = text
+btn.Font = Enum.Font.Gotham
+btn.TextSize = 11
+btn.LayoutOrder = nextOrder()
+Instance.new("UICorner", btn).CornerRadius = UDim.new(0, 6)
+btn.MouseButton1Click:Connect(callback)
+btn.Parent = Container
+return btn
+end
+local function setBtn(btn, text, on)
+if not btn then return end
+btn.Text = text
+btn.BackgroundColor3 = on and COLOR_ON or COLOR_OFF
+end
+local targetLabel = Instance.new("TextLabel")
+targetLabel.Size = UDim2.new(1, 0, 0, 16)
+targetLabel.BackgroundTransparency = 1
+targetLabel.Text = "Цель: Вы"
+targetLabel.TextColor3 = Color3.fromRGB(150, 150, 160)
+targetLabel.TextSize = 10
+targetLabel.Font = Enum.Font.Gotham
+targetLabel.TextTruncate = Enum.TextTruncate.AtEnd
+targetLabel.LayoutOrder = nextOrder()
+targetLabel.Parent = Container
+-- ================= ВИДИМОСТЬ ТЕЛА ЦЕЛИ (только NPC, не вы) =================
+local visibleParts = {}
+local headParts = {}
+local headExtras = {}
+local extrasHidden = false
+local visibleConn = nil
+local function setExtrasHidden(hidden)
+if extrasHidden == hidden then return end
+extrasHidden = hidden
+for _, e in ipairs(headExtras) do
+if e.obj and e.obj.Parent then
+pcall(function()
+e.obj[e.prop] = hidden and e.hide or e.orig
+end)
+end
+end
+end
+local function unbindVisibility()
+if visibleConn then
+visibleConn:Disconnect()
+visibleConn = nil
+end
+setExtrasHidden(false)
+for _, part in ipairs(visibleParts) do
+if part and part.Parent then
+pcall(function() part.LocalTransparencyModifier = 0 end)
+end
+end
+CamUtil.extraDone = {}
+CamUtil.insideHidden = setmetatable({}, { __mode = "k" })
+visibleParts = {}
+headParts = {}
+headExtras = {}
+extrasHidden = false
+end
+-- Куда у цели "перед": по декали лица на голове, иначе по направлению корня
+local function getForwardDirection(model, focus)
+if focus then
+local decal = faceDecalCache[focus]
+if decal == nil then
+decal = false
+for _, d in ipairs(focus:GetChildren()) do
+if d:IsA("Decal") and string.lower(d.Name) == "face" then
+decal = d
+break
+end
+end
+faceDecalCache[focus] = decal
+end
+if decal and decal.Parent then
+return focus.CFrame:VectorToWorldSpace(Vector3.FromNormalId(decal.Face))
+end
+end
+-- Без декали лица: используем сглаженный поворот тела (без дрожания от анимации)
+if lastBodyYaw and (CamUtil.yawAxis or 1) == 1 then
+return Vector3.new(-math.sin(lastBodyYaw), 0, -math.cos(lastBodyYaw))
+end
+local facing = getFacingPart(model)
+if facing then return facing.CFrame.LookVector end
+return Vector3.new(0, 0, -1)
+end
+-- Положение "глаз": плоскость лица, чуть выше центра головы
+local function getEyePosition(model, focus)
+local look = getForwardDirection(model, focus)
+local flat = Vector3.new(look.X, 0, look.Z)
+local s = focus.Size
+local up = Vector3.new(0, s.Y * EYE_UP_MUL, 0)
+if flat.Magnitude < 0.05 then return focus.Position + up end
+local radius = (s.X + s.Z) * 0.25
+return focus.Position + flat.Unit * (radius * EYE_FORWARD_MUL) + up
+end
+local bodyNameKeywords = {"torso", "root", "arm", "hand", "leg", "foot"}
+local function isBodyName(name)
+local low = string.lower(name)
+for _, kw in ipairs(bodyNameKeywords) do
+if string.find(low, kw) then return true end
+end
+return false
+end
+-- Часть головы: сама голова, детали лица (глаза, нос, рот), волосы, шапки, маски
+local function isHeadPart(part, focus)
+if not focus then return false end
+if part == focus or part:IsDescendantOf(focus) then return true end
+local s = focus.Size
+local maxSize = math.max(s.X, s.Y, s.Z)
+local dist = (part.Position - focus.Position).Magnitude
+if part:FindFirstAncestorOfClass("Accessory") then
+return dist <= maxSize * 1.3
+end
+if isBodyName(part.Name) then return false end
+return dist <= maxSize * 0.8
+end
+local function collectExtras(part)
+for _, d in ipairs(part:GetDescendants()) do
+if d:IsA("Decal") or d:IsA("Texture") then
+table.insert(headExtras, { obj = d, prop = "Transparency", orig = d.Transparency, hide = 1 })
+elseif d:IsA("SurfaceGui") or d:IsA("BillboardGui") then
+table.insert(headExtras, { obj = d, prop = "Enabled", orig = d.Enabled, hide = false })
+end
+end
+end
+local function registerPart(model, part, focus)
+table.insert(visibleParts, part)
+focus = focus or getFocusPart(model)
+-- в режиме "камера на груди" голову определяем динамически (см. forceTargetVisible)
+if not CamUtil.useChest(model, focus) and isHeadPart(part, focus) then
+headParts[part] = true
+collectExtras(part)
+end
+end
+local function bindVisibility(model)
+unbindVisibility()
+if not model then return end
+-- Свой персонаж не трогаем
+local myChar = LocalPlayer.Character
+if model == myChar or (myChar and model:IsDescendantOf(myChar)) then return end
+local focusOnce = getFocusPart(model)
+if model:IsA("BasePart") then registerPart(model, model, focusOnce) end
+for _, d in ipairs(model:GetDescendants()) do
+if d:IsA("BasePart") then registerPart(model, d, focusOnce) end
+end
+visibleConn = model.DescendantAdded:Connect(function(d)
+if d:IsA("BasePart") then registerPart(model, d) end
+end)
+end
+-- Тело и руки цели всегда видимы; голова и лицо скрыты в 1-м лице (hideHead: true/false).
+-- chest (таблица или nil): режим "камера на груди" - голова определяется по имени и высоте.
+local function forceTargetVisible(hideHead, chest)
+pcall(function()
+local added = false
+for i = #visibleParts, 1, -1 do
+local part = visibleParts[i]
+if part and part.Parent then
+local isHead
+if chest then
+isHead = CamUtil.isChestHead(part, chest)
+if isHead and not CamUtil.extraDone[part] then
+CamUtil.extraDone[part] = true
+collectExtras(part)
+added = true
+end
+else
+isHead = headParts[part]
+end
+local want = (hideHead and (isHead or (chest and CamUtil.insideHidden[part]))) and 1 or 0
+if part.LocalTransparencyModifier ~= want then
+part.LocalTransparencyModifier = want
+end
+else
+if part then headParts[part] = nil end
+table.remove(visibleParts, i)
+end
+end
+if added then extrasHidden = not hideHead end
+setExtrasHidden(hideHead)
+end)
+end
+-- ================= КАМЕРА =================
+local lockCamBtn
+local eyesBtn
+local autoCatchBtn
+local autoCatchEnabled = false
+local seenTargets = {}
+-- Поворот вашего персонажа: во время слежки он поворачивается по направлению ходьбы,
+-- а не "боком" за камерой NPC. Исходные настройки возвращаются при выходе.
+local UserGameSettings = UserSettings():GetService("UserGameSettings")
+local savedRotation = nil
+local function forceMovementRotation()
+local char = LocalPlayer.Character
+local hum = char and char:FindFirstChildOfClass("Humanoid")
+if not savedRotation then
+savedRotation = {}
+pcall(function() savedRotation.rotationType = UserGameSettings.RotationType end)
+if hum then savedRotation.autoRotate = hum.AutoRotate end
+end
+pcall(function()
+if UserGameSettings.RotationType ~= Enum.RotationType.MovementRelative then
+UserGameSettings.RotationType = Enum.RotationType.MovementRelative
+end
+end)
+if hum and not hum.AutoRotate then hum.AutoRotate = true end
+end
+local function restoreRotation()
+if not savedRotation then return end
+local saved = savedRotation
+savedRotation = nil
+pcall(function()
+if saved.rotationType then UserGameSettings.RotationType = saved.rotationType end
+end)
+local char = LocalPlayer.Character
+local hum = char and char:FindFirstChildOfClass("Humanoid")
+if hum and saved.autoRotate ~= nil then hum.AutoRotate = saved.autoRotate end
+end
+local function fovForZoom(x)
+local base = math.rad((savedFov or FALLBACK_FOV) / 2)
+return math.clamp(math.deg(2 * math.atan(math.tan(base) / x)), 1, 120)
+end
+local function syncOrbitFromCamera()
+local look = Camera.CFrame.LookVector
+camYaw = math.atan2(-look.X, -look.Z)
+camPitch = math.clamp(math.asin(math.clamp(look.Y, -1, 1)), -MAX_PITCH, MAX_PITCH)
+end
+local function disableLock()
+if not camLockEnabled then return end
+camLockEnabled = false
+camLockTarget = nil
+camLockOffset = nil
+syncOrbitFromCamera()
+setBtn(lockCamBtn, "🔒 Зафиксировать ракурс: ВЫКЛ", false)
+end
+local function stopSpectate()
+CamUtil.hsActive = false
+camLockEnabled = false
+camLockTarget = nil
+camLockOffset = nil
+isSpectating = false
+spectateTarget = nil
+firstPersonMode = false
+lastLabelKey = nil
+camZoomX = 1
+camZoomXTarget = 1
+restoreRotation()
+unbindVisibility()
+setBtn(lockCamBtn, "🔒 Зафиксировать ракурс: ВЫКЛ", false)
+setBtn(eyesBtn, "👁 Глазами цели (1-е лицо)", false)
+if savedFov then
+Camera.FieldOfView = savedFov
+savedFov = nil
+end
+-- Возвращаем камеру ровно как было до слежки (если игра сама управляла камерой - ей и отдаём)
+local char = LocalPlayer.Character
+local hum = char and char:FindFirstChildOfClass("Humanoid")
+local subject = savedCamSubject
+if not (subject and subject.Parent) then subject = hum end
+if subject then Camera.CameraSubject = subject end
+local restoreType = savedCamType or Enum.CameraType.Custom
+Camera.CameraType = restoreType
+savedCamType = nil
+savedCamSubject = nil
+-- Если камера осталась "замороженной" (Scriptable без хозяина) - отдаём стандартной
+if restoreType == Enum.CameraType.Scriptable then
+local before = Camera.CFrame
+task.delay(0.6, function()
+if not isSpectating and Camera.CameraType == Enum.CameraType.Scriptable and Camera.CFrame == before then
+local c = LocalPlayer.Character
+local h = c and c:FindFirstChildOfClass("Humanoid")
+Camera.CameraType = Enum.CameraType.Custom
+if h then Camera.CameraSubject = h end
+end
+end)
+end
+end
+-- Кнопка "3-е лицо": стандартная камера + принудительный обычный вид сзади
+-- (снимает блокировку 1-го лица и возвращает зум)
+local function forceThirdPerson()
+local oldMin, oldMax = LocalPlayer.CameraMinZoomDistance, LocalPlayer.CameraMaxZoomDistance
+pcall(function()
+if LocalPlayer.CameraMode ~= Enum.CameraMode.Classic then
+LocalPlayer.CameraMode = Enum.CameraMode.Classic
+end
+LocalPlayer.CameraMaxZoomDistance = math.max(oldMax, 40)
+LocalPlayer.CameraMinZoomDistance = 12
+end)
+task.delay(0.5, function()
+pcall(function()
+LocalPlayer.CameraMinZoomDistance = (oldMin >= 12) and 0.5 or oldMin
+end)
+end)
+end
+-- ===== Своя камера 3-го лица =====
+-- Если игра держит вас в 1-м лице (точка-прицел, камера у головы) и обычное "3-е лицо" не срабатывает,
+-- скрипт включает СВОЮ камеру за спиной вашего персонажа (свайп - вращение, щипок - зум).
+function CamUtil.startSelfCam()
+if CamUtil.sc then return end
+local char = LocalPlayer.Character
+local root = char and char:FindFirstChild("HumanoidRootPart")
+if not root then return end
+local look = root.CFrame.LookVector
+CamUtil.sc = { fov = Camera.FieldOfView, type = Camera.CameraType, dist = 11, cur = nil, shown = {} }
+CamUtil.hsActive = false
+camYaw = math.atan2(-look.X, -look.Z)
+camPitch = -0.25
+camZoomX, camZoomXTarget = 1, 1
+savedFov = Camera.FieldOfView
+forceMovementRotation()
+Camera.CameraType = Enum.CameraType.Scriptable
+targetLabel.Text = "Цель: Вы (3-е лицо)"
+end
+function CamUtil.stopSelfCam()
+local sc = CamUtil.sc
+if not sc then return end
+CamUtil.sc = nil
+for obj, vis in pairs(sc.shown) do
+if obj.Parent then pcall(function() obj.Visible = vis end) end
+end
+if not isSpectating then restoreRotation() end
+Camera.FieldOfView = sc.fov
+savedFov = nil
+camZoomX, camZoomXTarget = 1, 1
+local char = LocalPlayer.Character
+local hum = char and char:FindFirstChildOfClass("Humanoid")
+if hum then Camera.CameraSubject = hum end
+Camera.CameraType = (sc.type == Enum.CameraType.Scriptable) and Enum.CameraType.Custom or sc.type
+end
+-- Возврат к вашей камере от 3-го лица: сначала обычным способом, а если игра всё равно держит
+-- камеру у головы (1-е лицо), через 0.8 сек включается своя камера
+function CamUtil.goThirdPerson()
+CamUtil.stopSelfCam()
+forceThirdPerson()
+local token = os.clock()
+CamUtil.tpToken = token
+task.delay(0.8, function()
+if CamUtil.tpToken ~= token or isSpectating or CamUtil.sc then return end
+local char = LocalPlayer.Character
+local head = char and (char:FindFirstChild("Head") or char:FindFirstChild("HumanoidRootPart"))
+if not head then return end
+if (Camera.CFrame.Position - head.Position).Magnitude < 4 then
+CamUtil.startSelfCam()
+end
+end)
+end
+local startSpectate
+-- Цель пропала (стриминг карты, респавн, перезапуск монстра): ищем модель с тем же именем рядом
+-- с последним положением и переключаемся на неё, сохранив текущий поворот камеры.
+function CamUtil.reacquire(old)
+local name, pos = old.Name, CamUtil.lastFocusPos
+local best, bestD = nil, 120
+local stack, top, visited = { Workspace }, 1, 0
+while top > 0 do
+local node = stack[top]
+stack[top] = nil
+top = top - 1
+for _, c in ipairs(node:GetChildren()) do
+visited = visited + 1
+if c:IsA("Model") then
+if c.Name == name and c ~= old and (isValidTarget(c, true) or c:FindFirstChildWhichIsA("BasePart", true)) then
+local fp = getFocusPart(c)
+if fp then
+local d = pos and (fp.Position - pos).Magnitude or 0
+if d < bestD then best, bestD = c, d end
+end
+end
+top = top + 1
+stack[top] = c
+elseif c:IsA("Folder") or c:IsA("WorldModel") then
+top = top + 1
+stack[top] = c
+end
+if visited % 1200 == 0 then
+task.wait()
+if spectateTarget ~= old or not isSpectating then
+CamUtil.searching = false
+return
+end
+end
+end
+end
+CamUtil.searching = false
+if best and isSpectating and spectateTarget == old then
+local yaw, pitch = camYaw, camPitch
+startSpectate(best)
+camYaw, camPitch = yaw, pitch
+targetLabel.Text = "🎥 Слежка: " .. best.Name
+end
+end
+-- Мгновенно переключается на цель (без перелёта), сохраняя текущий режим (1-е/3-е лицо)
+startSpectate = function(model)
+CamUtil.stopSelfCam()
+disableLock()
+if not isSpectating then
+savedFov = Camera.FieldOfView
+savedCamType = Camera.CameraType
+savedCamSubject = Camera.CameraSubject
+end
+spectateTarget = model
+isSpectating = true
+CamUtil.lastTarget = model
+CamUtil.lastName = model.Name
+lastLabelKey = nil
+lastHideHead = nil
+lastBodyYaw = nil
+pendingTurn = 0
+lastHeadingSource = nil
+followLastPos = nil
+followVel = Vector3.new(0, 0, 0)
+followMoving = false
+lastMoveYaw = nil
+followTurnRate = 0
+smoothAnchor = nil
+anchorLead = Vector3.new(0, 0, 0)
+-- пересчитать тело и верхнюю точку модели для камеры "над спиной"
+CamUtil.bodyCache[model] = nil
+CamUtil.backCache[model] = nil
+CamUtil.fc = nil
+CamUtil.yawState = setmetatable({}, { __mode = "k" })
+CamUtil.cands = nil
+CamUtil.yawAxis = 1
+CamUtil.lostTime = 0
+CamUtil.searching = false
+CamUtil.rayTarget = nil
+CamUtil.rayAllowed = nil
+CamUtil.tilt = nil
+CamUtil.backRest = nil
+CamUtil.hs = nil
+CamUtil.hd = nil
+CamUtil.userOffset = 0
+CamUtil.joyRef = nil
+bindVisibility(model)
+-- Сразу смотрим туда, куда повёрнута цель
+local focus = getFocusPart(model)
+local look = getForwardDirection(model, focus)
+camYaw = math.atan2(-look.X, -look.Z)
+-- 3-е лицо: камера сидит за спиной на уровне плеч/головы и смотрит прямо вперёд
+camPitch = firstPersonMode and 0 or -0.1
+local okExt, ext = pcall(function() return model:GetExtentsSize() end)
+local height = (okExt and ext and ext.Y) or 5
+thirdLift = math.clamp(0.08 * height, 0.2, 0.8)
+thirdDistance = math.clamp(4.5 + 0.45 * height, 6, 11)
+camDistNow = thirdDistance
+Camera.CameraType = Enum.CameraType.Scriptable
+end
+local function stopAutoCatch()
+autoCatchEnabled = false
+setBtn(autoCatchBtn, "⏳ Ждать спавна: ВЫКЛ", false)
+end
+-- Автоотключение фиксации у красной линии / спавна
+task.spawn(function()
+while task.wait(0.3) do
+if camLockEnabled and LocalPlayer.Character then
+if tick() - lastLockTime < 1.0 then continue end
+local hrp = LocalPlayer.Character:FindFirstChild("HumanoidRootPart")
+if hrp then
+local overlapParams = OverlapParams.new()
+overlapParams.FilterType = Enum.RaycastFilterType.Exclude
+overlapParams.FilterDescendantsInstances = {LocalPlayer.Character}
+local parts = Workspace:GetPartBoundsInRadius(hrp.Position, 4, overlapParams)
+for _, part in ipairs(parts) do
+local nameLow = string.lower(part.Name)
+local isRedLine = string.find(nameLow, "red") or string.find(nameLow, "line") or string.find(nameLow, "safe") or string.find(nameLow, "spawn") or string.find(nameLow, "exit")
+if part:IsA("SpawnLocation") or isRedLine then
+disableLock()
+break
+end
+end
+end
+end
+end
+end)
+-- ================= КНОПКИ =================
+autoCatchBtn = createButton("AutoCatchBtn", "⏳ Ждать спавна: ВЫКЛ", function()
+autoCatchEnabled = not autoCatchEnabled
+if autoCatchEnabled then
+setBtn(autoCatchBtn, "⏳ Ждать спавна: ВКЛ", true)
+seenTargets = {}
+targetLabel.Text = "⏳ Ожидание спавна..."
+else
+setBtn(autoCatchBtn, "⏳ Ждать спавна: ВЫКЛ", false)
+if not isSpectating then targetLabel.Text = "Цель: Вы" end
+end
+end)
+-- Ждём появления новой модели по событию (без обхода всей карты каждые полсекунды)
+Workspace.DescendantAdded:Connect(function(obj)
+if not autoCatchEnabled or not obj:IsA("Model") then return end
+task.delay(0.15, function()
+if not autoCatchEnabled or not obj.Parent or seenTargets[obj] then return end
+if (isValidTarget(obj, true) or (CamUtil.strongName(obj) and CamUtil.isNotMine(obj)
+and obj:FindFirstChildWhichIsA("BasePart", true))) and not Players:GetPlayerFromCharacter(obj) then
+seenTargets[obj] = true
+targetList = { obj }
+currentTargetIndex = 1
+startSpectate(obj)
+targetLabel.Text = "🎥 Найден: " .. obj.Name
+stopAutoCatch()
+end
+end)
+end)
+local specRow = Instance.new("Frame")
+specRow.Name = "SpecRow"
+specRow.Size = UDim2.new(1, 0, 0, 28)
+specRow.BackgroundTransparency = 1
+specRow.LayoutOrder = nextOrder()
+specRow.Parent = Container
+local function specRowButton(name, text, size, position, callback)
+local btn = Instance.new("TextButton")
+btn.Name = name
+btn.Size = size
+btn.Position = position
+btn.BackgroundColor3 = COLOR_OFF
+btn.TextColor3 = Color3.fromRGB(220, 220, 230)
+btn.Text = text
+btn.Font = Enum.Font.Gotham
+btn.TextScaled = true
+local limit = Instance.new("UITextSizeConstraint")
+limit.MaxTextSize = 11
+limit.Parent = btn
+Instance.new("UICorner", btn).CornerRadius = UDim.new(0, 6)
+btn.MouseButton1Click:Connect(callback)
+btn.Parent = specRow
+return btn
+end
+specRowButton("SpecBtn", "🎯 Найти Монстра/NPC", UDim2.new(0.64, -2, 1, 0), UDim2.new(0, 0, 0, 0), function()
+stopAutoCatch()
+collectTargets()
+if #targetList == 0 then
+targetLabel.Text = "❌ Никто не найден"
+return
+end
+-- Следующая цель после текущей (если слежки нет - лучшая цель)
+local currentIdx = 0
+if spectateTarget then
+for i, m in ipairs(targetList) do
+if m == spectateTarget then currentIdx = i break end
+end
+end
+currentTargetIndex = (currentIdx % #targetList) + 1
+local model = targetList[currentTargetIndex]
+startSpectate(model)
+targetLabel.Text = "🎥 Слежка: " .. model.Name
+end)
+-- Выбор цели касанием: нажмите «👆 Тапнуть», затем тапните по монстру/NPC на экране.
+-- Работает с любой моделью, даже если автопоиск её не распознаёт.
+do
+local GuiService = game:GetService("GuiService")
+local pickMode = false
+local pickBtn
+-- Персонаж/монстр для детали: ближайшая модель с Humanoid/AnimationController,
+-- иначе ближайшая модель с анимационным ригом. Вторым значением - ближайшая модель вообще.
+local function modelFromPart(part)
+local innermost, weakRig = nil, nil
+local node = part
+while node and node ~= Workspace do
+if node:IsA("Model") then
+if not innermost then innermost = node end
+if node:FindFirstChildOfClass("Humanoid") or node:FindFirstChildOfClass("AnimationController") then
+return node, innermost
+end
+if not weakRig and hasRig(node) then weakRig = node end
+end
+node = node.Parent
+end
+return weakRig, innermost
+end
+-- Касание по нашему меню не считается
+local function overMenu(pos)
+if not MainFrame.Visible then return false end
+local p, sz = MainFrame.AbsolutePosition, MainFrame.AbsoluteSize
+local inset = GuiService:GetGuiInset()
+for _, dy in ipairs({ 0, inset.Y }) do
+local y = pos.Y + dy
+if pos.X >= p.X and pos.X <= p.X + sz.X and y >= p.Y and y <= p.Y + sz.Y then
+return true
+end
+end
+return false
+end
+-- Луч: проходим сквозь невидимые и некликабельные детали, пока не встретим персонажа
+local function rayPick(origin, direction, ignore)
+local firstHit = nil
+for _ = 1, 8 do
+local params = RaycastParams.new()
+params.FilterType = Enum.RaycastFilterType.Exclude
+params.FilterDescendantsInstances = ignore
+params.IgnoreWater = true
+local result = Workspace:Raycast(origin, direction, params)
+if not result or not result.Instance then break end
+local part = result.Instance
+firstHit = firstHit or part
+local rigModel = modelFromPart(part)
+if rigModel then return rigModel, firstHit end
+if part.Transparency >= 0.5 or not part.CanCollide then
+table.insert(ignore, part)
+else
+break
+end
+end
+return nil, firstHit
+end
+local function pickAt(pos)
+local myChar = LocalPlayer.Character
+local inset = GuiService:GetGuiInset()
+local firstHit = nil
+-- 1) луч (проверяем обе системы координат экрана)
+local rays = {
+Camera:ViewportPointToRay(pos.X, pos.Y),
+Camera:ScreenPointToRay(pos.X, pos.Y),
+}
+for _, ray in ipairs(rays) do
+local ignore = {}
+if myChar then table.insert(ignore, myChar) end
+local model, hit = rayPick(ray.Origin, ray.Direction * 3000, ignore)
+if model then return model, "луч" end
+firstHit = firstHit or hit
+end
+-- 2) экранный поиск: детали персонажей рядом с пальцем (работает и для деталей без CanQuery)
+local viewport = Camera.ViewportSize
+local focalPx = viewport.Y / (2 * math.tan(math.rad(Camera.FieldOfView) / 2))
+local bestRig, bestRigDepth = nil, math.huge
+local bestPart, bestPartDist = nil, math.huge
+for _, d in ipairs(Workspace:GetDescendants()) do
+if d:IsA("BasePart") and not d:IsA("Terrain")
+and not (myChar and d:IsDescendantOf(myChar)) then
+local radius3 = d.Size.Magnitude / 2
+if radius3 < 40 then
+local sp = Camera:WorldToViewportPoint(d.Position)
+if sp.Z > 0.1 and sp.Z < 600 then
+local radiusPx = radius3 * focalPx / sp.Z
+local center = Vector2.new(sp.X, sp.Y)
+local dist = math.min(
+(center - pos).Magnitude,
+(center - Vector2.new(0, inset.Y) - pos).Magnitude
+)
+if dist <= radiusPx + 30 then
+local rigModel = modelFromPart(d)
+if rigModel then
+if sp.Z < bestRigDepth then bestRig, bestRigDepth = rigModel, sp.Z end
+elseif d.Transparency < 0.9 and radius3 < 12 and dist < bestPartDist then
+bestPart, bestPartDist = d, dist
+end
+end
+end
+end
+end
+end
+if bestRig then return bestRig, "экран" end
+-- 3) последний шанс: ближайшая небольшая видимая деталь
+if bestPart then
+local _, innerModel = modelFromPart(bestPart)
+return innerModel or bestPart, "деталь"
+end
+return nil, firstHit and firstHit.Name or nil
+end
+local function setPickMode(on)
+pickMode = on
+setBtn(pickBtn, on and "👆 Жду тап…" or "👆 Тапнуть", on)
+if on then
+stopAutoCatch()
+targetLabel.Text = "👆 Тапните по монстру/NPC на экране"
+end
+end
+pickBtn = specRowButton("PickBtn", "👆 Тапнуть", UDim2.new(0.36, -2, 1, 0), UDim2.new(0.64, 2, 0, 0), function()
+setPickMode(not pickMode)
+end)
+UserInputService.InputBegan:Connect(function(input, gameProcessed)
+if not pickMode then return end
+local t = input.UserInputType
+if t ~= Enum.UserInputType.Touch and t ~= Enum.UserInputType.MouseButton1 then return end
+-- Касания, которые забрал интерфейс игры (невидимые кнопки на весь экран), тоже принимаем,
+-- но не трогаем касания по нашему меню
+local pos = Vector2.new(input.Position.X, input.Position.Y)
+if overMenu(pos) then return end
+local ok, model, how = pcall(pickAt, pos)
+if ok and model then
+setPickMode(false)
+startSpectate(model)
+elseif ok and how then
+targetLabel.Text = "❌ Попал в «" .. tostring(how) .. "» - это не персонаж"
+else
+targetLabel.Text = "❌ Ничего не нашёл - тапните точно по монстру"
+end
+end)
+end
+eyesBtn = createButton("EyesBtn", "👁 Глазами цели (1-е лицо)", function()
+stopAutoCatch()
+-- Повторное нажатие возвращает слежку от 3-го лица
+if firstPersonMode and isSpectating then
+firstPersonMode = false
+lastLabelKey = nil
+setBtn(eyesBtn, "👁 Глазами цели (1-е лицо)", false)
+return
+end
+firstPersonMode = true
+if isSpectating and spectateTarget and spectateTarget.Parent then
+disableLock()
+else
+collectTargets()
+if #targetList == 0 then
+firstPersonMode = false
+targetLabel.Text = "❌ Никто не найден"
+return
+end
+currentTargetIndex = 1
+startSpectate(targetList[1])
+end
+lastLabelKey = nil
+setBtn(eyesBtn, "👁 Глазами цели: ВКЛ", true)
+end)
+-- Камера на груди: Авто (сама включается для моделей без обычной головы и для бабуинов) / ВКЛ / ВЫКЛ
+do
+local chestBtn
+chestBtn = createButton("ChestBtn", "🦍 Камера груди: Авто", function()
+local order = { auto = "on", on = "off", off = "auto" }
+local names = { auto = "Авто", on = "ВКЛ", off = "ВЫКЛ" }
+CamUtil.chestMode = order[CamUtil.chestMode]
+setBtn(chestBtn, "🦍 Камера груди: " .. names[CamUtil.chestMode], CamUtil.chestMode == "on")
+if isSpectating and spectateTarget then bindVisibility(spectateTarget) end
+end)
+end
+do
+local backBtn
+backBtn = createButton("BackBtn", "🐭 Камера на спине: Авто", function()
+local order = { auto = "on", on = "off", off = "auto" }
+local names = { auto = "Авто", on = "ВКЛ", off = "ВЫКЛ" }
+CamUtil.backMode = order[CamUtil.backMode]
+setBtn(backBtn, "🐭 Камера на спине: " .. names[CamUtil.backMode], CamUtil.backMode == "on")
+end)
+end
+lockCamBtn = createButton("LockCamBtn", "🔒 Зафиксировать ракурс: ВЫКЛ", function()
+if not spectateTarget or not isSpectating then
+targetLabel.Text = "❌ Сначала найдите цель!"
+return
+end
+if not camLockEnabled then
+local part = getFocusPart(spectateTarget)
+if part then
+lastLockTime = tick()
+camLockTarget = part
+camLockOffset = part.CFrame:ToObjectSpace(Camera.CFrame)
+camLockEnabled = true
+setBtn(lockCamBtn, "🔒 Зафиксировать ракурс: ВКЛ", true)
+end
+else
+disableLock()
+end
+end)
+createButton("ResetCamBtn", "🔄 Вернуть камеру (3-е лицо)", function()
+stopAutoCatch()
+stopSpectate()
+CamUtil.goThirdPerson()
+targetLabel.Text = "Цель: Вы (3-е лицо)"
+end)
+-- Быстрое переключение одной кнопкой: на последнего монстра (в том же режиме 1-е/3-е лицо) и обратно на себя
+do
+createButton("QuickCamBtn", "⚡ Монстр ⇄ Я (быстро)", function()
+stopAutoCatch()
+if isSpectating then
+-- от монстра к себе: запоминаем монстра и режим
+CamUtil.lastTarget = spectateTarget
+CamUtil.lastName = spectateTarget and spectateTarget.Name
+CamUtil.lastFP = firstPersonMode
+stopSpectate()
+CamUtil.goThirdPerson()
+targetLabel.Text = "Цель: Вы (3-е лицо)"
+return
+end
+local tgt = CamUtil.lastTarget
+if not (tgt and tgt.Parent and tgt:IsDescendantOf(Workspace)) then
+tgt = nil
+-- монстр мог пересоздаться: ищем модель с тем же именем
+if CamUtil.lastName then
+collectTargets()
+for _, m in ipairs(targetList) do
+if m.Name == CamUtil.lastName then tgt = m break end
+end
+end
+end
+if not tgt then
+targetLabel.Text = "❌ Последнего монстра нет - найдите цель"
+return
+end
+firstPersonMode = CamUtil.lastFP == true
+startSpectate(tgt)
+setBtn(eyesBtn, firstPersonMode and "👁 Глазами цели: ВКЛ" or "👁 Глазами цели (1-е лицо)", firstPersonMode)
+targetLabel.Text = (firstPersonMode and "👁 Глазами: " or "🎥 Слежка: ") .. tgt.Name
+end)
+end
+local noclipBtn
+noclipBtn = createButton("NoclipBtn", "👻 NoClip: ВЫКЛ", function()
+local order = { off = "smart", smart = "classic", classic = "off" }
+local names = { off = "ВЫКЛ", smart = "Умный", classic = "Классик" }
+CamUtil.noclipMode = order[CamUtil.noclipMode]
+noclipEnabled = CamUtil.noclipMode ~= "off"
+setBtn(noclipBtn, "👻 NoClip: " .. names[CamUtil.noclipMode], noclipEnabled)
+end)
+do
+local HttpService = game:GetService("HttpService")
+local BRIGHT_FILE = "DirectorBrightness.json"
+local names = { "Мягкий хоррор", "Светло", "Ярко", "Максимум" }
+local colors = {
+Color3.fromRGB(60, 90, 85),
+Color3.fromRGB(80, 80, 100),
+Color3.fromRGB(150, 120, 30),
+Color3.fromRGB(210, 150, 20),
+}
+local brightnessBtn
+local saveBrightBtn
+local function applyBrightnessLevel(level)
+brightnessLevel = level
+if level == 0 then
+CamUtil.brightRestore()
+brightnessBtn.Text = "💡 Яркость: Стандарт"
+brightnessBtn.BackgroundColor3 = COLOR_OFF
+else
+CamUtil.brightStart(level)
+brightnessBtn.Text = "💡 Яркость: " .. names[level]
+brightnessBtn.BackgroundColor3 = colors[level]
+end
+end
+brightnessBtn = createButton("BrightnessBtn", "💡 Яркость: Стандарт", function()
+applyBrightnessLevel((brightnessLevel + 1) % 5)
+end)
+-- Сохранить выбранную яркость: при следующем запуске скрипта она включится сама
+saveBrightBtn = createButton("SaveBrightBtn", "💾 Сохранить яркость", function()
+local data = { level = brightnessLevel }
+local memOk = pcall(function() getgenv().DirectorBrightness = data end)
+local fileOk = pcall(function() writefile(BRIGHT_FILE, HttpService:JSONEncode(data)) end)
+local levelName = (brightnessLevel == 0) and "Стандарт" or names[brightnessLevel]
+if fileOk then
+saveBrightBtn.Text = "✅ Сохранено: " .. levelName
+elseif memOk then
+saveBrightBtn.Text = "⚠️ Сохранено до закрытия игры"
+else
+saveBrightBtn.Text = "❌ Не удалось сохранить"
+end
+task.delay(2.5, function()
+saveBrightBtn.Text = "💾 Сохранить яркость"
+end)
+end)
+-- Загрузка сохранённой яркости при запуске
+local saved = nil
+pcall(function()
+if isfile and readfile and isfile(BRIGHT_FILE) then
+saved = HttpService:JSONDecode(readfile(BRIGHT_FILE))
+end
+end)
+if not saved then
+pcall(function() saved = getgenv().DirectorBrightness end)
+end
+if type(saved) == "table" and type(saved.level) == "number" then
+local level = math.floor(saved.level)
+if level >= 1 and level <= 4 then
+pcall(applyBrightnessLevel, level)
+end
+end
+end
+-- Система скрытия интерфейса вынесена в функцию: у Luau лимит 200 локальных переменных на блок
+local function setupHideSystem()
+-- ================= ПРОЗРАЧНОСТЬ И ЧИСТЫЙ ЭКРАН =================
+local function clearTransparencyConns()
+for _, conn in ipairs(transparencyConns) do
+if conn then conn:Disconnect() end
+end
+transparencyConns = {}
+end
+-- Прозрачность без слушателей на каждое свойство: значения подтверждает один общий цикл ниже
+local function makeSingleObjectTransparent(obj, force)
+if not HideUtil.hiding and not force then return end
+if obj:IsA("UIStroke") then
+if not savedTransparencies[obj] then savedTransparencies[obj] = { Stroke = obj.Transparency, kind = 1 } end
+obj.Transparency = 1
+return
+end
+if not obj:IsA("GuiObject") then return end
+local t = savedTransparencies[obj]
+if not t then
+local isImg = obj:IsA("ImageLabel") or obj:IsA("ImageButton")
+local isTxt = obj:IsA("TextLabel") or obj:IsA("TextButton")
+local isScroll = obj:IsA("ScrollingFrame")
+t = {
+kind = 2, isImg = isImg, isTxt = isTxt, isScroll = isScroll,
+Bg = obj.BackgroundTransparency,
+Img = isImg and obj.ImageTransparency or nil,
+Txt = isTxt and obj.TextTransparency or nil,
+TxtStroke = isTxt and obj.TextStrokeTransparency or nil,
+Scroll = isScroll and obj.ScrollBarImageTransparency or nil,
+}
+savedTransparencies[obj] = t
+end
+obj.BackgroundTransparency = 1
+if t.isImg then obj.ImageTransparency = 1 end
+if t.isTxt then
+obj.TextTransparency = 1
+obj.TextStrokeTransparency = 1
+end
+if t.isScroll then obj.ScrollBarImageTransparency = 1 end
+end
+local function isActionButton(obj)
+return bit32.band(HideUtil.nodeFlags(obj), 2) ~= 0
+end
+local function isProgressBar(obj)
+return bit32.band(HideUtil.nodeFlags(obj), 4) ~= 0
+end
+local function containsActionButton(parent)
+return HideUtil.has(parent, 2)
+end
+local function containsProgressBar(parent)
+return HideUtil.has(parent, 4)
+end
+local function hideSelective(parent)
+for _, child in ipairs(parent:GetChildren()) do
+if child:IsA("GuiObject") then
+if containsActionButton(child) then
+makeSingleObjectTransparent(child)
+hideSelective(child)
+elseif containsProgressBar(child) then
+if isProgressBar(child) then
+-- Оставляем мини-игру видимой
+else
+hideSelective(child)
+end
+elseif containsDialogue(child) then
+-- Оставляем субтитры и подсказки видимыми
+else
+if savedGuiStates[child] == nil then savedGuiStates[child] = child.Visible end
+pcall(function() child.Visible = false end)
+end
+elseif child:IsA("UIStroke") or child:IsA("UIGradient") or child:IsA("UICorner") then
+if containsActionButton(parent) and not containsProgressBar(parent) then
+makeSingleObjectTransparent(child)
+end
+else
+hideSelective(child)
+end
+end
+end
+local function applyTransparencyToGui(gui)
+for _, obj in ipairs(gui:GetDescendants()) do
+makeSingleObjectTransparent(obj)
+HideUtil.tick()
+end
+if not touchGuiDescendantConns[gui] then
+touchGuiDescendantConns[gui] = gui.DescendantAdded:Connect(function(descendant)
+if fullUIHidden and HideUtil.hiding then
+task.wait()
+pcall(makeSingleObjectTransparent, descendant)
+end
+end)
+end
+end
+local guiChildAddedConn = nil
+local guiPropertyConns = {}
+local worldGuiAddedConn = nil
+local hiddenBillboards = {}
+local topbarHidden = false
+local fullKeptGuis = {}
+local fullProcessed = {}
+local function cleanupGuiConnections()
+if guiChildAddedConn then guiChildAddedConn:Disconnect() guiChildAddedConn = nil end
+for _, conn in pairs(guiPropertyConns) do
+if conn then conn:Disconnect() end
+end
+guiPropertyConns = {}
+if worldGuiAddedConn then worldGuiAddedConn:Disconnect() worldGuiAddedConn = nil end
+hiddenBillboards = {}
+fullKeptGuis = {}
+fullProcessed = {}
+CamUtil.disabledGuis = setmetatable({}, { __mode = "k" })
+CamUtil.forceHidden = setmetatable({}, { __mode = "k" })
+CamUtil.ghost = setmetatable({}, { __mode = "k" })
+end
+-- Метки в мире (названия предметов, иконки, расстояния) - BillboardGui
+local function hideWorldGui(bb)
+if bb.ClassName ~= "BillboardGui" then return end
+local myChar = LocalPlayer.Character
+if myChar and bb:IsDescendantOf(myChar) then return end
+if isStrictDialogueName(bb) or containsStrictDialogue(bb) then return end
+if savedGuiStates[bb] == nil then savedGuiStates[bb] = bb.Enabled end
+bb.Enabled = false
+hiddenBillboards[bb] = true
+end
+-- Обход карты по частям (а не одним GetDescendants на всю карту) - без подвисания в момент скрытия
+local function startWorldGuiHiding()
+task.spawn(function()
+local stack, top, visited = { Workspace }, 1, 0
+while top > 0 do
+local node = stack[top]
+stack[top] = nil
+top = top - 1
+for _, child in ipairs(node:GetChildren()) do
+visited = visited + 1
+if child.ClassName == "BillboardGui" then
+pcall(hideWorldGui, child)
+else
+top = top + 1
+stack[top] = child
+end
+if visited % 1500 == 0 then
+task.wait()
+if not HideUtil.hiding or hideModeActive ~= "full" then return end
+end
+end
+end
+end)
+worldGuiAddedConn = Workspace.DescendantAdded:Connect(function(d)
+if d.ClassName == "BillboardGui" and HideUtil.hiding and hideModeActive == "full" then
+task.defer(function() pcall(hideWorldGui, d) end)
+end
+end)
+end
+-- Прячет всё внутри GUI, кроме субтитров/подсказок (по названию) и цепочки контейнеров к ним.
+-- Контейнеры-родители остаются, но их фон/рамки становятся невидимыми.
+local hideExceptStrictDialogue
+do
+local function clearContainerVisuals(obj)
+if savedTransparencies[obj] == nil then
+makeSingleObjectTransparent(obj)
+end
+for _, c in ipairs(obj:GetChildren()) do
+if c:IsA("UIStroke") and savedTransparencies[c] == nil then
+makeSingleObjectTransparent(c)
+end
+end
+end
+hideExceptStrictDialogue = function(parent)
+for _, child in ipairs(parent:GetChildren()) do
+if child:IsA("GuiObject") then
+if isStrictDialogueName(child) then
+-- субтитр/подсказка: оставляем целиком
+elseif containsStrictDialogue(child) then
+clearContainerVisuals(child)
+hideExceptStrictDialogue(child)
+else
+if savedGuiStates[child] == nil then savedGuiStates[child] = child.Visible end
+pcall(function() child.Visible = false end)
+end
+end
+end
+end
+end
+-- Сенсорные кнопки игры (джойстик, прыжок, бег, свет...): делаем прозрачными, но они остаются
+-- рабочими. Игра сама постоянно возвращает им видимость, поэтому прозрачность
+-- повторяется КАЖДЫЙ кадр (см. DirectorUIEnforce) - без задержки.
+local function ghostAdd(d)
+if CamUtil.ghost[d] then return end
+local g
+if d:IsA("UIStroke") then
+g = { stroke = true }
+elseif d:IsA("GuiObject") then
+g = {
+img = d:IsA("ImageLabel") or d:IsA("ImageButton"),
+txt = d:IsA("TextLabel") or d:IsA("TextButton"),
+scroll = d:IsA("ScrollingFrame"),
+}
+else
+return
+end
+pcall(makeSingleObjectTransparent, d, true) -- запоминает исходные значения для возврата
+CamUtil.ghost[d] = g
+end
+local function ghostWatch(gui)
+for _, d in ipairs(gui:GetDescendants()) do
+ghostAdd(d)
+end
+if not guiPropertyConns[gui] then
+guiPropertyConns[gui] = gui.DescendantAdded:Connect(ghostAdd)
+end
+end
+-- Полный режим: прячем всё, кроме явных субтитров/диалогов (по названию)
+local function processFullHide(gui)
+if not gui:IsA("ScreenGui") then return end
+if gui == ScreenGui or gui.Name == ScreenGui.Name then return end
+if gui == OverlayGui or gui.Name == OverlayGui.Name then return end
+fullProcessed[gui] = true
+local nameLow = string.lower(gui.Name)
+if nameLow == "touchgui" or string.find(nameLow, "touch", 1, true) then
+ghostWatch(gui)
+return
+end
+if isStrictDialogueName(gui) then return end
+if containsStrictDialogue(gui) then
+fullKeptGuis[gui] = true
+hideExceptStrictDialogue(gui)
+return
+end
+if savedGuiStates[gui] == nil then savedGuiStates[gui] = gui.Enabled end
+pcall(function() gui.Enabled = false end)
+CamUtil.disabledGuis[gui] = true
+if not guiPropertyConns[gui] then
+guiPropertyConns[gui] = gui:GetPropertyChangedSignal("Enabled"):Connect(function()
+if fullUIHidden and hideModeActive == "full" and gui.Enabled
+and bit32.band(HideUtil.freshFlags(gui), 8) == 0 then
+pcall(function() gui.Enabled = false end)
+end
+end)
+end
+end
+-- Режим "Максимум": выключаем и окна CoreGui (кроме наших)
+local function hideCoreGuis()
+local core = game:GetService("CoreGui")
+for _, g in ipairs(core:GetChildren()) do
+if g:IsA("ScreenGui") and g ~= ScreenGui and g ~= OverlayGui
+and g.Name ~= ScreenGui.Name and g.Name ~= OverlayGui.Name and g.Enabled then
+if string.find(string.lower(g.Name), "touch", 1, true) then
+pcall(ghostWatch, g)
+else
+if savedGuiStates[g] == nil then savedGuiStates[g] = g.Enabled end
+pcall(function() g.Enabled = false end)
+CamUtil.disabledGuis[g] = true
+end
+end
+end
+end
+-- Кнопки игры (фонарик, действия и т.п.) могут лежать где угодно (в т.ч. в TouchGui) и сами
+-- включаться обратно. Делаем ВСЕ кнопки прозрачными вместе с их содержимым; общий цикл
+-- каждые 0.3 с возвращает прозрачность, если игра её сбросила.
+local function sweepButtons(playerGui)
+local n = 0
+for _, d in ipairs(playerGui:GetDescendants()) do
+n = n + 1
+if n % 400 == 0 then
+task.wait()
+if not HideUtil.hiding then return end
+end
+if (d:IsA("TextButton") or d:IsA("ImageButton"))
+and not d:IsDescendantOf(ScreenGui) and not d:IsDescendantOf(OverlayGui)
+and bit32.band(HideUtil.nameFlags(d), 8) == 0 then
+pcall(makeSingleObjectTransparent, d)
+for _, c in ipairs(d:GetDescendants()) do
+pcall(makeSingleObjectTransparent, c)
+end
+end
+end
+end
+-- Периодическая проверка в полном режиме: новые окна, новые элементы HUD, верхняя панель Roblox
+local function rescanFullHide()
+HideUtil.newPass()
+pcall(function()
+local topBarApp = game:GetService("CoreGui"):FindFirstChild("TopBarApp")
+if topBarApp and topBarApp:IsA("ScreenGui") and topBarApp.Enabled then
+topBarApp.Enabled = false
+end
+end)
+local playerGui = LocalPlayer:FindFirstChild("PlayerGui")
+if not playerGui then return end
+for _, gui in ipairs(playerGui:GetChildren()) do
+if gui:IsA("ScreenGui") then
+if not fullProcessed[gui] then
+pcall(processFullHide, gui)
+elseif fullKeptGuis[gui] then
+pcall(hideExceptStrictDialogue, gui)
+end
+elseif gui:IsA("BillboardGui") then
+pcall(hideWorldGui, gui)
+end
+end
+pcall(sweepButtons, playerGui)
+if HideUtil.maxMode then pcall(hideCoreGuis) end
+end
+local function hideNonDialogueChildren(gui)
+for _, child in ipairs(gui:GetChildren()) do
+if child:IsA("GuiObject") then
+if not isDialogueRelated(child) and not containsDialogue(child) then
+if savedGuiStates[child] == nil then savedGuiStates[child] = child.Visible end
+pcall(function() child.Visible = false end)
+end
+end
+end
+end
+local function processAndHideGui(gui)
+if hideModeActive == "full" then
+if gui:IsA("BillboardGui") then
+hideWorldGui(gui)
+else
+processFullHide(gui)
+end
+return
+end
+if not gui:IsA("ScreenGui") then return end
+if gui == ScreenGui or gui.Name == ScreenGui.Name then return end
+if gui == OverlayGui or gui.Name == OverlayGui.Name then return end
+local nameLow = string.lower(gui.Name)
+if nameLow == "touchgui" or string.find(nameLow, "touch") then
+applyTransparencyToGui(gui)
+return
+end
+if containsActionButton(gui) or containsProgressBar(gui) then
+hideSelective(gui)
+return
+end
+if containsDialogue(gui) then
+if not isDialogueRelated(gui) then
+hideNonDialogueChildren(gui)
+end
+return
+end
+if savedGuiStates[gui] == nil then savedGuiStates[gui] = gui.Enabled end
+pcall(function() gui.Enabled = false end)
+CamUtil.disabledGuis[gui] = true
+if not guiPropertyConns[gui] then
+guiPropertyConns[gui] = gui:GetPropertyChangedSignal("Enabled"):Connect(function()
+if fullUIHidden and gui.Enabled and bit32.band(HideUtil.freshFlags(gui), 7) == 0 then
+pcall(function() gui.Enabled = false end)
+end
+end)
+end
+end
+local function rescanDialogue()
+local playerGui = LocalPlayer:FindFirstChild("PlayerGui")
+if not playerGui then return end
+HideUtil.newPass()
+-- ScreenGui, которые мы выключили, но в них появился субтитр/подсказка
+for _, gui in ipairs(playerGui:GetChildren()) do
+if gui:IsA("ScreenGui") and gui ~= ScreenGui and savedGuiStates[gui] == true
+and not gui.Enabled and containsDialogue(gui) then
+pcall(function() gui.Enabled = true end)
+if not isDialogueRelated(gui) then
+hideNonDialogueChildren(gui)
+end
+end
+end
+-- Контейнеры, скрытые нами, в которых появился текст
+local candidates = {}
+for obj, state in pairs(savedGuiStates) do
+if state == true and obj.Parent and obj:IsA("GuiObject") and not obj.Visible then
+table.insert(candidates, obj)
+end
+end
+for _, obj in ipairs(candidates) do
+if obj.Parent and containsDialogue(obj) then
+pcall(function() obj.Visible = true end)
+hideNonDialogueChildren(obj)
+end
+end
+end
+task.spawn(function()
+while task.wait(4) do
+if fullUIHidden then
+if hideModeActive == "smart" then
+pcall(rescanDialogue)
+elseif hideModeActive == "full" then
+pcall(rescanFullHide)
+end
+end
+end
+end)
+-- Один общий цикл вместо сотен слушателей: раз в 0.3 с возвращает "скрытое" значение,
+-- если игра его поменяла. Нагрузка минимальна (несколько сотен чтений свойств).
+task.spawn(function()
+while task.wait(0.3) do
+if fullUIHidden and HideUtil.hiding then
+local list, n = {}, 0
+for obj, t in pairs(savedTransparencies) do
+n = n + 1
+list[n] = obj
+end
+local base = savedTransparencies
+for i = 1, n do
+if not HideUtil.hiding then break end
+local obj = list[i]
+local t = base[obj]
+if t and obj.Parent then
+if t.kind == 1 then
+if obj.Transparency ~= 1 then obj.Transparency = 1 end
+else
+if obj.BackgroundTransparency ~= 1 then obj.BackgroundTransparency = 1 end
+if t.isImg and obj.ImageTransparency ~= 1 then obj.ImageTransparency = 1 end
+if t.isTxt then
+if obj.TextTransparency ~= 1 then obj.TextTransparency = 1 end
+if obj.TextStrokeTransparency ~= 1 then obj.TextStrokeTransparency = 1 end
+end
+if t.isScroll and obj.ScrollBarImageTransparency ~= 1 then obj.ScrollBarImageTransparency = 1 end
+end
+end
+if i % 300 == 0 then task.wait() end
+end
+-- блоки, скрытые тапом: игра может включить их обратно - выключаем снова
+for b in pairs(CamUtil.manualBlocks) do
+if b.Parent and b:IsA("GuiObject") and b.Visible then b.Visible = false end
+end
+if hideModeActive == "full" then
+for bb in pairs(hiddenBillboards) do
+if bb.Parent then
+if bb.Enabled then bb.Enabled = false end
+else
+hiddenBillboards[bb] = nil
+end
+end
+end
+end
+end
+end)
+-- Каждый кадр (после скриптов игры) снова выключаем окна, которые игра включает обратно,
+-- и блоки, скрытые тапом
+local guiSvc = game:GetService("GuiService")
+RunService:BindToRenderStep("DirectorUIEnforce", 100000, function()
+if not (fullUIHidden and HideUtil.hiding) then return end
+if hideModeActive == "full" then
+for gui in pairs(CamUtil.disabledGuis) do
+if gui.Parent and gui.Enabled then gui.Enabled = false end
+end
+-- прозрачные, но рабочие сенсорные кнопки: повторяем КАЖДЫЙ кадр, в самом конце кадра
+for obj, g in pairs(CamUtil.ghost) do
+if obj.Parent then
+if g.stroke then
+if obj.Transparency ~= 1 then obj.Transparency = 1 end
+else
+if obj.BackgroundTransparency ~= 1 then obj.BackgroundTransparency = 1 end
+if g.img and obj.ImageTransparency ~= 1 then obj.ImageTransparency = 1 end
+if g.txt then
+if obj.TextTransparency ~= 1 then obj.TextTransparency = 1 end
+if obj.TextStrokeTransparency ~= 1 then obj.TextStrokeTransparency = 1 end
+end
+if g.scroll and obj.ScrollBarImageTransparency ~= 1 then obj.ScrollBarImageTransparency = 1 end
+end
+else
+CamUtil.ghost[obj] = nil
+end
+end
+end
+for b in pairs(CamUtil.manualBlocks) do
+if b.Parent and b:IsA("GuiObject") and b.Visible then b.Visible = false end
+end
+-- голубые рамки выбора элементов интерфейса не должны попадать в кадр
+if guiSvc.SelectedObject then guiSvc.SelectedObject = nil end
+end)
+local function restoreOneTransparency(obj, t)
+if t.kind == 1 then
+obj.Transparency = t.Stroke
+return
+end
+if t.Bg then obj.BackgroundTransparency = t.Bg end
+if t.Img and t.isImg then obj.ImageTransparency = t.Img end
+if t.isTxt then
+if t.Txt then obj.TextTransparency = t.Txt end
+if t.TxtStroke then obj.TextStrokeTransparency = t.TxtStroke end
+end
+if t.Scroll and t.isScroll then obj.ScrollBarImageTransparency = t.Scroll end
+end
+local function restoreOneState(obj, state)
+if obj:IsA("ScreenGui") or obj:IsA("BillboardGui") then
+obj.Enabled = state
+elseif obj:IsA("GuiObject") then
+obj.Visible = state
+end
+end
+local function restoreAllGuiStates()
+clearTransparencyConns()
+for _, conn in pairs(touchGuiDescendantConns) do
+if conn then conn:Disconnect() end
+end
+touchGuiDescendantConns = {}
+-- берём снимок и сразу начинаем "с чистого листа": новое скрытие не мешает восстановлению
+local savedT, savedS = savedTransparencies, savedGuiStates
+savedTransparencies, savedGuiStates = {}, {}
+local n = 0
+for obj, t in pairs(savedT) do
+pcall(restoreOneTransparency, obj, t)
+n = n + 1
+if n % 250 == 0 then task.wait() end
+end
+for obj, state in pairs(savedS) do
+pcall(restoreOneState, obj, state)
+n = n + 1
+if n % 250 == 0 then task.wait() end
+end
+end
+-- Авто: умный режим для He ate them (сохраняет мини-игры и кнопки действий), в остальных играх - полный
+local function resolveHideMode()
+HideUtil.maxMode = (hideMode == "max")
+if hideMode == "max" then return "full" end
+if hideMode == "smart" or hideMode == "full" then return hideMode end
+-- Умный режим только если название игры РЕАЛЬНО определено и это He ate them
+-- (запасное название не считается), во всех остальных случаях - полный
+local name = string.lower(GameLabel.Text or "")
+if gameNameDetected and string.find(name, "ate them", 1, true) then return "smart" end
+return "full"
+end
+-- Ручное скрытие: блок интерфейса (прямой потомок ScreenGui), по которому вы тапнули.
+-- Скрывается сразу (даже без «Скрыть интерфейс») и потом при каждом скрытии интерфейса.
+local function hideBlockNow(block)
+CamUtil.manualBlocks[block] = true
+pcall(function()
+if block:IsA("GuiObject") then
+if savedGuiStates[block] == nil then savedGuiStates[block] = block.Visible end
+block.Visible = false
+elseif block:IsA("ScreenGui") then
+if savedGuiStates[block] == nil then savedGuiStates[block] = block.Enabled end
+block.Enabled = false
+end
+makeSingleObjectTransparent(block, true)
+for _, d in ipairs(block:GetDescendants()) do
+makeSingleObjectTransparent(d, true)
+end
+end)
+end
+-- Вернуть всё, что скрыто тапом (если «Скрыть интерфейс» сейчас не включено)
+local function unhideManual()
+CamUtil.manualBlocks = {}
+if not HideUtil.hiding then task.spawn(restoreAllGuiStates) end
+end
+local function setUIVisibility(visible, affectGameUI)
+MainFrame.Visible = visible
+RestoreBtn.Visible = not visible
+if affectGameUI then
+local playerGui = LocalPlayer:WaitForChild("PlayerGui")
+if not visible then
+HideUtil.hiding = true
+HideUtil.newPass()
+pcall(function()
+StarterGui:SetCoreGuiEnabled(Enum.CoreGuiType.All, false)
+StarterGui:SetCoreGuiEnabled(Enum.CoreGuiType.Chat, true)
+end)
+cleanupGuiConnections()
+hideModeActive = resolveHideMode()
+if hideModeActive == "full" then
+-- верхняя панель Roblox (меню, чат, гарнитура)
+pcall(function() StarterGui:SetCore("TopbarEnabled", false) end)
+pcall(function()
+local topBarApp = game:GetService("CoreGui"):FindFirstChild("TopBarApp")
+if topBarApp and topBarApp:IsA("ScreenGui") then
+if savedGuiStates[topBarApp] == nil then savedGuiStates[topBarApp] = topBarApp.Enabled end
+topBarApp.Enabled = false
+end
+end)
+topbarHidden = true
+end
+-- новые элементы (игра пересоздаёт кнопки) сразу становятся прозрачными
+if hideModeActive == "full" then
+guiPropertyConns["descAdded"] = playerGui.DescendantAdded:Connect(function(d)
+if not (fullUIHidden and HideUtil.hiding) or not d:IsA("GuiObject") then return end
+task.defer(function()
+if not d.Parent then return end
+if d:IsDescendantOf(ScreenGui) or d:IsDescendantOf(OverlayGui) then return end
+local sg = d:FindFirstAncestorOfClass("ScreenGui")
+if sg and fullKeptGuis[sg] then return end
+pcall(makeSingleObjectTransparent, d)
+end)
+end)
+end
+-- новые окна, появившиеся во время скрытия
+guiChildAddedConn = playerGui.ChildAdded:Connect(function(child)
+if fullUIHidden and HideUtil.hiding then
+task.wait()
+pcall(processAndHideGui, child)
+end
+end)
+-- тяжёлая работа идёт по частям в отдельном потоке: кнопка отвечает сразу, кадры не проседают
+task.spawn(function()
+for _, gui in ipairs(playerGui:GetChildren()) do
+if not HideUtil.hiding then return end
+pcall(processAndHideGui, gui)
+end
+if HideUtil.hiding and hideModeActive == "full" then
+pcall(startWorldGuiHiding)
+pcall(sweepButtons, playerGui)
+if HideUtil.maxMode then pcall(hideCoreGuis) end
+end
+for b in pairs(CamUtil.manualBlocks) do
+if b.Parent then pcall(hideBlockNow, b) end
+end
+end)
+else
+HideUtil.hiding = false
+cleanupGuiConnections()
+pcall(function() StarterGui:SetCoreGuiEnabled(Enum.CoreGuiType.All, true) end)
+if topbarHidden then
+pcall(function() StarterGui:SetCore("TopbarEnabled", true) end)
+topbarHidden = false
+end
+task.spawn(restoreAllGuiStates)
+end
+end
+end
+return setUIVisibility, hideBlockNow, unhideManual
+end
+local setUIVisibility
+setUIVisibility, CamUtil.hideBlock, CamUtil.hideRestore = setupHideSystem()
+MinimizeBtn.MouseButton1Click:Connect(function()
+fullUIHidden = false
+setUIVisibility(false, false)
+end)
+-- Оверлей вынесен в функцию, чтобы не превышать лимит локальных переменных Luau (200)
+local function setupControlsOverlay()
+-- ================= УПРАВЛЕНИЕ КАК В ИГРЕ (оверлей) =================
+local HttpService = game:GetService("HttpService")
+local TweenService = game:GetService("TweenService")
+local LAYOUT_FILE = "DirectorControlsLayout.json"
+-- Насколько поворот тела цели добавляется к джойстику (0 = не добавлять, 1 = сильно)
+local JOY_TURN_INFLUENCE = 0.5
+local MIN_BUTTON_SCALE = 0.4
+local MAX_BUTTON_SCALE = 2.5
+local SCALE_STEP = 0.1
+local controlsEnabled = false
+local editMode = false
+local elements = {}
+local selectedName = "joystick"
+local dragState = nil
+local controlsBtn, editBtn
+local refreshSelection
+local setEditMode
+local ControlsRoot = Instance.new("Frame")
+ControlsRoot.Name = "ControlsRoot"
+ControlsRoot.Size = UDim2.fromScale(1, 1)
+ControlsRoot.BackgroundTransparency = 1
+ControlsRoot.Visible = false
+ControlsRoot.Parent = OverlayGui
+local WHITE = Color3.new(1, 1, 1)
+local BLACK = Color3.new(0, 0, 0)
+-- Прозрачность "внутри" кнопок: джойстик, стрелки и CHASE (Kill не меняется).
+-- 0% = сплошная чёрная заливка, 100% = полностью прозрачная (остаются только контуры).
+local fillObjects = {}
+local overlayAlpha = 0.6
+local function applyOverlayAlpha()
+for _, obj in ipairs(fillObjects) do
+if obj and obj.Parent then
+obj.BackgroundTransparency = overlayAlpha
+end
+end
+end
+local function registerFill(obj)
+table.insert(fillObjects, obj)
+obj.BackgroundTransparency = overlayAlpha
+end
+local function makeCircle(parent, size, position)
+local f = Instance.new("Frame")
+f.Size = size
+f.Position = position
+f.AnchorPoint = Vector2.new(0.5, 0.5)
+f.BackgroundTransparency = 1
+f.BorderSizePixel = 0
+local c = Instance.new("UICorner")
+c.CornerRadius = UDim.new(1, 0)
+c.Parent = f
+f.Parent = parent
+return f
+end
+local function addStroke(parent, color, thickness)
+local st = Instance.new("UIStroke")
+st.Color = color
+st.Thickness = thickness
+st.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
+st.Parent = parent
+return st
+end
+local function buildRing(frame)
+local ring = makeCircle(frame, UDim2.fromScale(1, 1), UDim2.fromScale(0.5, 0.5))
+ring.BackgroundColor3 = BLACK
+registerFill(ring)
+addStroke(ring, WHITE, 4)
+return ring
+end
+-- Джойстик: большой круг + маленький кружок внутри (как в игре)
+local function buildJoystick(frame, base)
+buildRing(frame)
+local knobSize = base * 0.5
+local knob = makeCircle(frame, UDim2.fromOffset(knobSize, knobSize), UDim2.fromScale(0.5, 0.5))
+addStroke(knob, WHITE, 4)
+local inner = makeCircle(knob, UDim2.fromScale(0.74, 0.74), UDim2.fromScale(0.5, 0.5))
+inner.BackgroundColor3 = WHITE
+inner.BackgroundTransparency = 0
+addStroke(inner, BLACK, 3)
+return { knob = knob, travel = (base - knobSize) / 2 - 3 }
+end
+-- Крестовина со стрелками
+local function buildDpad(frame, base)
+buildRing(frame)
+local arrows = {
+{ "▲", 0.5, 0.2 },
+{ "▼", 0.5, 0.8 },
+{ "◀", 0.2, 0.5 },
+{ "▶", 0.8, 0.5 },
+}
+for _, a in ipairs(arrows) do
+local lbl = Instance.new("TextLabel")
+lbl.Size = UDim2.fromScale(0.3, 0.3)
+lbl.Position = UDim2.fromScale(a[2], a[3])
+lbl.AnchorPoint = Vector2.new(0.5, 0.5)
+lbl.BackgroundTransparency = 1
+lbl.Text = a[1]
+lbl.TextColor3 = WHITE
+lbl.TextScaled = true
+lbl.Font = Enum.Font.GothamBold
+lbl.Parent = frame
+end
+local center = makeCircle(frame, UDim2.fromScale(0.2, 0.2), UDim2.fromScale(0.5, 0.5))
+center.BackgroundColor3 = WHITE
+center.BackgroundTransparency = 0
+addStroke(center, BLACK, 3)
+return {}
+end
+-- Круглая кнопка с текстом (CHASE / Kill)
+local function roundButtonBuilder(text, fill, fillTransparency, labelSize, adjustable)
+return function(frame, base)
+local btn = makeCircle(frame, UDim2.fromScale(1, 1), UDim2.fromScale(0.5, 0.5))
+btn.BackgroundColor3 = fill
+if adjustable then
+registerFill(btn)
+else
+btn.BackgroundTransparency = fillTransparency
+end
+local stroke = addStroke(btn, WHITE, 3)
+local lbl = Instance.new("TextLabel")
+lbl.Size = labelSize
+lbl.Position = UDim2.fromScale(0.5, 0.5)
+lbl.AnchorPoint = Vector2.new(0.5, 0.5)
+lbl.BackgroundTransparency = 1
+lbl.Text = text
+lbl.TextColor3 = WHITE
+lbl.TextScaled = true
+lbl.Font = Enum.Font.GothamBold
+lbl.Parent = btn
+return { btn = btn, label = lbl, stroke = stroke }
+end
+end
+-- Эффект нажатия для CHASE / Kill: кнопка слегка уменьшается и подсвечивается. Ничего не делает.
+local function pressEffect(el, down)
+local info = TweenInfo.new(0.07, Enum.EasingStyle.Quad, Enum.EasingDirection.Out)
+TweenService:Create(el.uiScale, info, { Scale = down and el.scale * 0.9 or el.scale }):Play()
+if el.flash then
+TweenService:Create(el.flash, info, { BackgroundTransparency = down and 0.6 or 1 }):Play()
+end
+end
+local function createElement(name, title, base, defX, defY, build, pressable, onPress)
+local frame = Instance.new("Frame")
+frame.Name = name
+frame.Size = UDim2.fromOffset(base, base)
+frame.AnchorPoint = Vector2.new(0.5, 0.5)
+frame.Position = UDim2.fromScale(defX, defY)
+frame.BackgroundTransparency = 1
+frame.Active = (pressable == true) -- нажимаемые кнопки ловят касания, остальные не мешают камере
+frame.Parent = ControlsRoot
+local uiScale = Instance.new("UIScale")
+uiScale.Scale = 1
+uiScale.Parent = frame
+local refs = build(frame, base)
+local flash = nil
+if pressable then
+flash = makeCircle(frame, UDim2.fromScale(1, 1), UDim2.fromScale(0.5, 0.5))
+flash.BackgroundColor3 = WHITE
+flash.BackgroundTransparency = 1
+flash.ZIndex = 5
+end
+local selBox = makeCircle(frame, UDim2.new(1, 12, 1, 12), UDim2.fromScale(0.5, 0.5))
+selBox.Name = "SelectBox"
+selBox.ZIndex = 10
+selBox.Visible = false
+local selStroke = addStroke(selBox, WHITE, 2)
+local el = {
+name = name, title = title, frame = frame, uiScale = uiScale, scale = 1,
+defX = defX, defY = defY, selBox = selBox, selStroke = selStroke, refs = refs,
+pressable = pressable == true, flash = flash, deleted = false,
+}
+elements[name] = el
+frame.InputBegan:Connect(function(input)
+local isPress = input.UserInputType == Enum.UserInputType.Touch
+or input.UserInputType == Enum.UserInputType.MouseButton1
+if not editMode then
+if pressable and isPress then
+pressEffect(el, true)
+if onPress then pcall(onPress) end
+local conn
+conn = input.Changed:Connect(function()
+if input.UserInputState == Enum.UserInputState.End then
+conn:Disconnect()
+pressEffect(el, false)
+end
+end)
+end
+return
+end
+if isPress then
+selectedName = name
+refreshSelection()
+dragState = {
+el = el,
+input = input,
+startPos = Vector2.new(frame.Position.X.Scale, frame.Position.Y.Scale),
+startMouse = Vector2.new(input.Position.X, input.Position.Y),
+}
+end
+end)
+return el
+end
+local function setElementScale(el, value)
+el.scale = math.clamp(value, MIN_BUTTON_SCALE, MAX_BUTTON_SCALE)
+el.uiScale.Scale = el.scale
+end
+-- Видимость кнопки: удалённые (до перезахода) скрыты
+local function applyElementVisibility(el)
+el.frame.Visible = not el.deleted
+end
+-- Размеры подстраиваются под экран (как на скриншоте игры)
+local unit = math.clamp(Camera.ViewportSize.Y, 200, 1200)
+local bigSize = math.max(unit * 0.28, 90)
+local smallSize = math.max(unit * 0.15, 48)
+createElement("joystick", "Джойстик", bigSize, 0.108, 0.78, buildJoystick)
+createElement("dpad", "Стрелки", bigSize, 0.89, 0.775, buildDpad)
+createElement("chase", "CHASE", smallSize, 0.838, 0.55,
+roundButtonBuilder("CHASE", BLACK, 0.55, UDim2.fromScale(0.84, 0.3), true), true)
+createElement("kill", "Kill", smallSize, 0.946, 0.545,
+roundButtonBuilder("Kill", Color3.fromRGB(222, 28, 28), 0, UDim2.fromScale(0.66, 0.46), false), true)
+-- ---- Сохранение / загрузка расположения (только по кнопке «Сохранить») ----
+local layoutDirty = false
+local function collectLayout()
+local items = {}
+for name, el in pairs(elements) do
+items[name] = { x = el.frame.Position.X.Scale, y = el.frame.Position.Y.Scale, s = el.scale }
+end
+return { v = 2, alpha = overlayAlpha, items = items }
+end
+-- Возвращает: сохранено ли в файл (навсегда), сохранено ли хотя бы в память (до закрытия игры)
+local function saveLayout()
+local data = collectLayout()
+local memOk = pcall(function()
+getgenv().DirectorControlsLayout = data
+end)
+local fileOk = pcall(function()
+writefile(LAYOUT_FILE, HttpService:JSONEncode(data))
+end)
+return fileOk, memOk
+end
+local function applyLayoutData(data)
+if type(data) ~= "table" then return end
+local items = type(data.items) == "table" and data.items or data
+for name, d in pairs(items) do
+local el = elements[name]
+if el and type(d) == "table" and type(d.x) == "number" and type(d.y) == "number" then
+el.frame.Position = UDim2.fromScale(math.clamp(d.x, 0.03, 0.97), math.clamp(d.y, 0.03, 0.97))
+if type(d.s) == "number" then setElementScale(el, d.s) end
+end
+end
+if data.v == 2 and type(data.alpha) == "number" then
+overlayAlpha = math.clamp(data.alpha, 0, 1)
+applyOverlayAlpha()
+end
+end
+local function loadLayout()
+local loaded = false
+pcall(function()
+if isfile and readfile and isfile(LAYOUT_FILE) then
+applyLayoutData(HttpService:JSONDecode(readfile(LAYOUT_FILE)))
+loaded = true
+end
+end)
+if not loaded then
+pcall(function()
+local mem = getgenv().DirectorControlsLayout
+if mem then applyLayoutData(mem) end
+end)
+end
+end
+-- ---- Панель настройки (размер, расположение, прозрачность, сохранение) ----
+local EditPanel = Instance.new("Frame")
+EditPanel.Name = "EditPanel"
+EditPanel.Size = UDim2.fromOffset(290, 154)
+EditPanel.AnchorPoint = Vector2.new(0.5, 0)
+EditPanel.Position = UDim2.fromScale(0.5, 0.04)
+EditPanel.BackgroundColor3 = Color3.fromRGB(20, 20, 24)
+EditPanel.BackgroundTransparency = 0.05
+EditPanel.Active = true
+EditPanel.Draggable = true
+EditPanel.Visible = false
+EditPanel.ZIndex = 50
+EditPanel.Parent = OverlayGui
+Instance.new("UICorner", EditPanel).CornerRadius = UDim.new(0, 8)
+local infoLabel = Instance.new("TextLabel")
+infoLabel.Size = UDim2.new(1, -112, 0, 22)
+infoLabel.Position = UDim2.new(0, 8, 0, 5)
+infoLabel.BackgroundTransparency = 1
+infoLabel.TextColor3 = WHITE
+infoLabel.TextScaled = true
+infoLabel.TextXAlignment = Enum.TextXAlignment.Left
+infoLabel.Font = Enum.Font.GothamBold
+infoLabel.Text = ""
+infoLabel.Parent = EditPanel
+local infoLimit = Instance.new("UITextSizeConstraint")
+infoLimit.MaxTextSize = 12
+infoLimit.Parent = infoLabel
+local hintLabel = Instance.new("TextLabel")
+hintLabel.Size = UDim2.new(1, -16, 0, 16)
+hintLabel.Position = UDim2.new(0, 8, 0, 29)
+hintLabel.BackgroundTransparency = 1
+hintLabel.TextColor3 = Color3.fromRGB(150, 150, 160)
+hintLabel.TextSize = 10
+hintLabel.TextXAlignment = Enum.TextXAlignment.Left
+hintLabel.Font = Enum.Font.Gotham
+hintLabel.Text = ""
+hintLabel.Parent = EditPanel
+local GRAY_TEXT = Color3.fromRGB(150, 150, 160)
+local ORANGE_TEXT = Color3.fromRGB(255, 170, 60)
+local GREEN_TEXT = Color3.fromRGB(90, 220, 120)
+local statusToken = 0
+local function updateStatus()
+if layoutDirty then
+hintLabel.Text = "● Не сохранено — нажмите «Сохранить»"
+hintLabel.TextColor3 = ORANGE_TEXT
+else
+hintLabel.Text = "Тяните кнопку пальцем · размер · прозрачность"
+hintLabel.TextColor3 = GRAY_TEXT
+end
+end
+local function flashStatus(text, color)
+statusToken = statusToken + 1
+local token = statusToken
+hintLabel.Text = text
+hintLabel.TextColor3 = color
+task.delay(3, function()
+if token == statusToken then updateStatus() end
+end)
+end
+local function markDirty()
+layoutDirty = true
+statusToken = statusToken + 1
+updateStatus()
+end
+local function newPanelRow(y)
+local row = Instance.new("Frame")
+row.Size = UDim2.new(1, -16, 0, 30)
+row.Position = UDim2.new(0, 8, 0, y)
+row.BackgroundTransparency = 1
+row.Parent = EditPanel
+local layout = Instance.new("UIListLayout")
+layout.FillDirection = Enum.FillDirection.Horizontal
+layout.Padding = UDim.new(0, 6)
+layout.SortOrder = Enum.SortOrder.LayoutOrder
+layout.Parent = row
+return row
+end
+local function panelButton(parent, text, width, callback)
+local b = Instance.new("TextButton")
+b.Size = UDim2.new(0, width, 1, 0)
+b.BackgroundColor3 = Color3.fromRGB(40, 41, 50)
+b.TextColor3 = Color3.fromRGB(235, 235, 245)
+b.Text = text
+b.Font = Enum.Font.GothamBold
+b.TextSize = 12
+b.LayoutOrder = nextOrder()
+Instance.new("UICorner", b).CornerRadius = UDim.new(0, 6)
+b.MouseButton1Click:Connect(callback)
+b.Parent = parent
+return b
+end
+refreshSelection = function()
+for name, el in pairs(elements) do
+el.selBox.Visible = editMode
+local isSel = (name == selectedName)
+el.selStroke.Color = isSel and Color3.fromRGB(255, 220, 0) or Color3.fromRGB(200, 200, 200)
+el.selStroke.Thickness = isSel and 3 or 1.5
+end
+local cur = elements[selectedName]
+if cur then
+infoLabel.Text = cur.title
+.. " · размер " .. tostring(math.floor(cur.scale * 100 + 0.5)) .. "%"
+.. " · прозр. " .. tostring(math.floor(overlayAlpha * 100 + 0.5)) .. "%"
+end
+end
+local function setOverlayAlpha(value)
+overlayAlpha = math.clamp(math.floor(value * 10 + 0.5) / 10, 0, 1)
+applyOverlayAlpha()
+refreshSelection()
+markDirty()
+end
+local row1 = newPanelRow(46)
+local row2 = newPanelRow(80)
+panelButton(row1, "Размер −", 88, function()
+local el = elements[selectedName]
+if el then
+setElementScale(el, el.scale - SCALE_STEP)
+refreshSelection()
+markDirty()
+end
+end)
+panelButton(row1, "Размер +", 88, function()
+local el = elements[selectedName]
+if el then
+setElementScale(el, el.scale + SCALE_STEP)
+refreshSelection()
+markDirty()
+end
+end)
+panelButton(row1, "Сброс", 86, function()
+local el = elements[selectedName]
+if el then
+el.frame.Position = UDim2.fromScale(el.defX, el.defY)
+setElementScale(el, 1)
+refreshSelection()
+markDirty()
+end
+end)
+panelButton(row2, "Прозр. −", 88, function()
+setOverlayAlpha(overlayAlpha - 0.1)
+end)
+panelButton(row2, "Прозр. +", 88, function()
+setOverlayAlpha(overlayAlpha + 0.1)
+end)
+panelButton(row2, "Готово", 86, function()
+setEditMode(false)
+end)
+-- Удаление выбранной кнопки (временное: после перезахода в игру все кнопки снова на месте)
+local row3 = newPanelRow(114)
+panelButton(row3, "🗑 Удалить", 126, function()
+local el = elements[selectedName]
+if not el then return end
+el.deleted = true
+applyElementVisibility(el)
+for _, name in ipairs({ "joystick", "dpad", "chase", "kill" }) do
+local other = elements[name]
+if other and other.frame.Visible then
+selectedName = name
+break
+end
+end
+refreshSelection()
+end)
+panelButton(row3, "↩ Вернуть все", 120, function()
+for _, e in pairs(elements) do
+e.deleted = false
+applyElementVisibility(e)
+end
+refreshSelection()
+end)
+-- Маленькая кнопка «Сохранить»: запоминает расположение, размер и прозрачность на следующий раз
+local saveBtn = Instance.new("TextButton")
+saveBtn.Name = "SaveBtn"
+saveBtn.Size = UDim2.new(0, 92, 0, 22)
+saveBtn.Position = UDim2.new(1, -100, 0, 5)
+saveBtn.BackgroundColor3 = Color3.fromRGB(40, 120, 60)
+saveBtn.TextColor3 = WHITE
+saveBtn.Text = "💾 Сохранить"
+saveBtn.Font = Enum.Font.GothamBold
+saveBtn.TextSize = 11
+Instance.new("UICorner", saveBtn).CornerRadius = UDim.new(0, 6)
+saveBtn.Parent = EditPanel
+saveBtn.MouseButton1Click:Connect(function()
+local fileOk, memOk = saveLayout()
+if fileOk then
+layoutDirty = false
+flashStatus("✅ Сохранено — так и будет в следующий раз", GREEN_TEXT)
+elseif memOk then
+layoutDirty = false
+flashStatus("⚠️ Сохранено до закрытия игры (нет доступа к файлам)", ORANGE_TEXT)
+else
+flashStatus("❌ Не удалось сохранить", ORANGE_TEXT)
+end
+end)
+-- ---- Перетаскивание кнопок пальцем ----
+UserInputService.InputChanged:Connect(function(input)
+if not dragState then return end
+local same = (input == dragState.input)
+or (input.UserInputType == Enum.UserInputType.MouseMovement
+and dragState.input.UserInputType == Enum.UserInputType.MouseButton1)
+if not same then return end
+local viewport = Camera.ViewportSize
+if viewport.X <= 0 or viewport.Y <= 0 then return end
+local delta = Vector2.new(input.Position.X, input.Position.Y) - dragState.startMouse
+if delta.Magnitude > 3 then dragState.moved = true end
+local nx = math.clamp(dragState.startPos.X + delta.X / viewport.X, 0.03, 0.97)
+local ny = math.clamp(dragState.startPos.Y + delta.Y / viewport.Y, 0.03, 0.97)
+dragState.el.frame.Position = UDim2.fromScale(nx, ny)
+end)
+UserInputService.InputEnded:Connect(function(input)
+if not dragState then return end
+local same = (input == dragState.input)
+or (input.UserInputType == Enum.UserInputType.MouseButton1
+and dragState.input.UserInputType == Enum.UserInputType.MouseButton1)
+if same then
+if dragState.moved then markDirty() end
+dragState = nil
+end
+end)
+-- ---- Включение / настройка ----
+local function setControlsEnabled(on)
+controlsEnabled = on
+ControlsRoot.Visible = on
+setBtn(controlsBtn, on and "🎮 Управление: ВКЛ" or "🎮 Управление: ВЫКЛ", on)
+if not on and editMode then
+setEditMode(false)
+end
+end
+setEditMode = function(on)
+if on and not controlsEnabled then
+setControlsEnabled(true)
+end
+editMode = on
+dragState = nil
+EditPanel.Visible = on
+for _, el in pairs(elements) do
+el.frame.Active = on or el.pressable -- в режиме настройки кнопки ловят касания (камера не крутится)
+end
+refreshSelection()
+setBtn(editBtn, on and "✅ Готово" or "✏️ Настроить", on)
+updateStatus()
+end
+local function makeRowButton(parent, name, text, size, position, callback)
+local btn = Instance.new("TextButton")
+btn.Name = name
+btn.Size = size
+btn.Position = position
+btn.BackgroundColor3 = COLOR_OFF
+btn.TextColor3 = Color3.fromRGB(220, 220, 230)
+btn.Text = text
+btn.Font = Enum.Font.Gotham
+btn.TextScaled = true
+local limit = Instance.new("UITextSizeConstraint")
+limit.MaxTextSize = 11
+limit.Parent = btn
+Instance.new("UICorner", btn).CornerRadius = UDim.new(0, 6)
+btn.MouseButton1Click:Connect(callback)
+btn.Parent = parent
+return btn
+end
+local controlsRow = Instance.new("Frame")
+controlsRow.Name = "ControlsRow"
+controlsRow.Size = UDim2.new(1, 0, 0, 28)
+controlsRow.BackgroundTransparency = 1
+controlsRow.LayoutOrder = nextOrder()
+controlsRow.Parent = Container2
+controlsBtn = makeRowButton(controlsRow, "ControlsBtn", "🎮 Управление: ВЫКЛ",
+UDim2.new(0.62, -2, 1, 0), UDim2.new(0, 0, 0, 0), function()
+setControlsEnabled(not controlsEnabled)
+end)
+editBtn = makeRowButton(controlsRow, "EditControlsBtn", "✏️ Настроить",
+UDim2.new(0.38, -2, 1, 0), UDim2.new(0.62, 2, 0, 0), function()
+setEditMode(not editMode)
+end)
+loadLayout()
+for _, e in pairs(elements) do applyElementVisibility(e) end
+refreshSelection()
+updateStatus()
+-- ---- Джойстик повторяет движение цели ----
+-- Кружок смещается туда, куда идёт NPC/монстр относительно камеры:
+-- вперёд = вверх, вправо = вправо. В 1-м лице к этому добавляется поворот тела.
+local joyKnobVec = Vector2.new(0, 0)
+local joyLastPos = nil
+local joyLastTarget = nil
+local joyVel = Vector3.new(0, 0, 0)
+local joyTurn = 0
+local joyHistory = {}  -- положения цели за последние доли секунды (скорость считается по окну)
+local joyMoving = false
+local JOY_WINDOW = 0.22
+RunService:BindToRenderStep("DirectorJoystick", Enum.RenderPriority.Camera.Value + 2, function(dt)
+if not controlsEnabled then return end
+local joy = elements.joystick
+if not joy or not joy.refs.knob then return end
+dt = math.max(dt, 1 / 240)
+-- Оси камеры на плоскости
+local cf = Camera.CFrame
+local look = Vector3.new(cf.LookVector.X, 0, cf.LookVector.Z)
+if look.Magnitude < 0.05 then
+look = Vector3.new(cf.UpVector.X, 0, cf.UpVector.Z)
+end
+if look.Magnitude < 0.01 then return end
+look = look.Unit
+local right = look:Cross(Vector3.new(0, 1, 0))
+local desired = Vector2.new(0, 0)
+if isSpectating and spectateTarget and spectateTarget.Parent then
+local _, part = CamUtil.cachedFocus(spectateTarget)
+if part then
+local pos = part.Position
+-- Скорость считаем по окну ~0.35 с, а не по соседним кадрам: покачивание анимации
+-- и ступенчатые обновления сети усредняются и кружок перестаёт дрожать
+local now = os.clock()
+if joyLastTarget ~= spectateTarget or not joyLastPos or (pos - joyLastPos).Magnitude > 50 then
+joyLastTarget = spectateTarget
+joyHistory = {}
+joyVel = Vector3.new(0, 0, 0)
+joyMoving = false
+end
+joyLastPos = pos
+table.insert(joyHistory, { t = now, p = pos })
+local drop = 0
+while drop < #joyHistory - 1 and now - joyHistory[drop + 1].t > JOY_WINDOW do
+drop = drop + 1
+end
+if drop > 0 then
+table.move(joyHistory, drop + 1, #joyHistory, 1)
+for k = #joyHistory - drop + 1, #joyHistory do joyHistory[k] = nil end
+end
+local firstSample, lastSample = joyHistory[1], joyHistory[#joyHistory]
+local span = lastSample.t - firstSample.t
+if span > 0.08 then
+local d = lastSample.p - firstSample.p
+local v = Vector3.new(d.X, 0, d.Z) / span
+joyVel = joyVel:Lerp(v, 1 - math.exp(-dt * 20))
+end
+local speed = joyVel.Magnitude
+-- опорная скорость подстраивается под цель: самая высокая замеченная (медленно "забывается"),
+-- поэтому на бегу кружок доходит до края джойстика
+CamUtil.joyRef = math.max((CamUtil.joyRef or 16) * (1 - dt * 0.03), speed, 6)
+local refSpeed = CamUtil.joyRef
+if joyMoving then
+if speed < 1.2 then joyMoving = false end
+elseif speed > 2.5 then
+joyMoving = true
+end
+if joyMoving then
+local mag = math.max(math.clamp(speed / (refSpeed * 0.85), 0, 1), 0.85)
+local dir = joyVel.Unit
+desired = Vector2.new(dir:Dot(right), dir:Dot(look)) * mag
+end
+end
+-- Поворот тела цели (только 1-е лицо, когда камера следует за телом)
+local turnTarget = 0
+if (firstPersonMode or FOLLOW_TURN_THIRD_PERSON) and not camLockEnabled then
+local rate = bodyTurnRate
+if math.abs(rate) < 0.12 then rate = 0 end -- мелкие покачивания тела не считаются поворотом
+turnTarget = math.clamp(rate / 1.3, -1, 1) -- полный наклон кружка при повороте ~75°/с
+end
+joyTurn = joyTurn + (turnTarget - joyTurn) * (1 - math.exp(-dt * 14))
+desired = Vector2.new(desired.X + joyTurn, desired.Y)
+else
+-- Нет цели: показываем движение вашего персонажа
+joyLastTarget = nil
+joyLastPos = nil
+joyHistory = {}
+joyMoving = false
+joyTurn = 0
+local char = LocalPlayer.Character
+local hum = char and char:FindFirstChildOfClass("Humanoid")
+if hum then
+local md = hum.MoveDirection
+if md.Magnitude > 0.05 then
+desired = Vector2.new(md:Dot(right), md:Dot(look))
+end
+end
+end
+if desired.Magnitude > 1 then desired = desired.Unit end
+joyKnobVec = joyKnobVec:Lerp(desired, 1 - math.exp(-dt * 16))
+if desired.Magnitude < 0.02 and joyKnobVec.Magnitude < 0.04 then
+joyKnobVec = Vector2.new(0, 0) -- кружок точно встаёт в центр, без дрожи
+end
+-- Кружок двигается внутри большого круга и не выходит за его границу
+local travel = joy.refs.travel
+local kx, ky = joyKnobVec.X * travel, -joyKnobVec.Y * travel
+if math.abs(kx - (joy.lastKx or 1e9)) > 0.4 or math.abs(ky - (joy.lastKy or 1e9)) > 0.4 then
+joy.lastKx, joy.lastKy = kx, ky
+joy.refs.knob.Position = UDim2.new(0.5, kx, 0.5, ky)
+end
+end)
+end
+setupControlsOverlay()
+do
+local hideRow = Instance.new("Frame")
+hideRow.Name = "HideRow"
+hideRow.Size = UDim2.new(1, 0, 0, 28)
+hideRow.BackgroundTransparency = 1
+hideRow.LayoutOrder = nextOrder()
+hideRow.Parent = Container
+local function hideRowButton(name, text, size, position, callback)
+local btn = Instance.new("TextButton")
+btn.Name = name
+btn.Size = size
+btn.Position = position
+btn.BackgroundColor3 = COLOR_OFF
+btn.TextColor3 = Color3.fromRGB(220, 220, 230)
+btn.Text = text
+btn.Font = Enum.Font.Gotham
+btn.TextScaled = true
+local limit = Instance.new("UITextSizeConstraint")
+limit.MaxTextSize = 11
+limit.Parent = btn
+Instance.new("UICorner", btn).CornerRadius = UDim.new(0, 6)
+btn.MouseButton1Click:Connect(callback)
+btn.Parent = hideRow
+return btn
+end
+local modeNames = { auto = "Режим: Авто", smart = "Режим: Умный", full = "Режим: Полный", max = "Режим: Максимум" }
+local modeBtn
+hideRowButton("HideUIBtn", "👁 Скрыть интерфейс",
+UDim2.new(0.6, -2, 1, 0), UDim2.new(0, 0, 0, 0), function()
+fullUIHidden = true
+setUIVisibility(false, true)
+end)
+modeBtn = hideRowButton("HideModeBtn", modeNames[hideMode],
+UDim2.new(0.4, -2, 1, 0), UDim2.new(0.6, 2, 0, 0), function()
+if hideMode == "auto" then
+hideMode = "smart"
+elseif hideMode == "smart" then
+hideMode = "full"
+elseif hideMode == "full" then
+hideMode = "max"
+else
+hideMode = "auto"
+end
+modeBtn.Text = modeNames[hideMode]
+end)
+end
+-- Зум кнопками (запасной вариант, если щипок не срабатывает из-за интерфейса игры)
+do
+local zoomRow = Instance.new("Frame")
+zoomRow.Name = "ZoomRow"
+zoomRow.Size = UDim2.new(1, 0, 0, 28)
+zoomRow.BackgroundTransparency = 1
+zoomRow.LayoutOrder = nextOrder()
+zoomRow.Parent = Container
+local function zoomButton(text, x, zoom)
+local b = Instance.new("TextButton")
+b.Size = UDim2.new(0.5, -2, 1, 0)
+b.Position = UDim2.new(x, x == 0 and 0 or 2, 0, 0)
+b.BackgroundColor3 = COLOR_OFF
+b.TextColor3 = Color3.fromRGB(220, 220, 230)
+b.Text = text
+b.Font = Enum.Font.Gotham
+b.TextSize = 11
+Instance.new("UICorner", b).CornerRadius = UDim.new(0, 6)
+b.MouseButton1Click:Connect(function() camZoomXTarget = zoom end)
+b.Parent = zoomRow
+end
+zoomButton("🔍 Шире 0.5x", 0, MIN_ZOOM_X)
+zoomButton("🔍 Обычный 1x", 0.5, MAX_ZOOM_X)
+end
+RestoreBtn.InputEnded:Connect(function(input)
+if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+isDragging = false
+if not hasMoved then
+setUIVisibility(true, fullUIHidden)
+fullUIHidden = false
+end
+end
+end)
+-- ================= УПРАВЛЕНИЕ КАМЕРОЙ: СВАЙП + ЩИПОК + МЫШЬ =================
+-- Берём только касания, которые НЕ перехватил интерфейс игры (джойстик, кнопки),
+-- поэтому движение персонажа и кнопки игры продолжают работать.
+local activeTouches = {}
+local touchCount = 0
+local lastPinchDist = nil
+local rightMouseDown = false
+local function orbitActive()
+return (isSpectating and not camLockEnabled) or CamUtil.sc ~= nil
+end
+-- Свайп вправо = поворот вправо, свайп вверх = взгляд вверх
+local function rotateCamera(delta, sens)
+local vertical = INVERT_VERTICAL and 1 or -1
+if CamUtil.hsActive then
+-- жёсткая слежка: свайп - это временный сдвиг от направления тела, потом камера вернётся в центр
+CamUtil.userOffset = (CamUtil.userOffset or 0) - delta.X * sens
+else
+camYaw = camYaw - delta.X * sens
+end
+CamUtil.lastLook = os.clock()
+camPitch = math.clamp(camPitch + delta.Y * sens * vertical, -MAX_PITCH, MAX_PITCH)
+end
+UserInputService.InputBegan:Connect(function(input, gameProcessed)
+if gameProcessed then return end
+if input.UserInputType == Enum.UserInputType.Touch then
+if not activeTouches[input] then
+touchCount = touchCount + 1
+end
+activeTouches[input] = Vector2.new(input.Position.X, input.Position.Y)
+lastPinchDist = nil
+elseif input.UserInputType == Enum.UserInputType.MouseButton2 then
+rightMouseDown = true
+end
+end)
+UserInputService.InputChanged:Connect(function(input)
+if input.UserInputType == Enum.UserInputType.Touch then
+local prev = activeTouches[input]
+if not prev then return end
+local cur = Vector2.new(input.Position.X, input.Position.Y)
+activeTouches[input] = cur
+if not orbitActive() then
+lastPinchDist = nil
+return
+end
+if touchCount == 1 then
+rotateCamera(cur - prev, TOUCH_SENS)
+elseif touchCount == 2 then
+local points = {}
+for _, pos in pairs(activeTouches) do
+table.insert(points, pos)
+end
+if #points >= 2 then
+local dist = (points[1] - points[2]).Magnitude
+if lastPinchDist then
+-- Как в камере iPhone: разведение пальцев -> 1x, сведение -> 0.5x
+camZoomXTarget = math.clamp(camZoomXTarget + (dist - lastPinchDist) * PINCH_SENS, MIN_ZOOM_X, MAX_ZOOM_X)
+end
+lastPinchDist = dist
+end
+end
+elseif input.UserInputType == Enum.UserInputType.MouseMovement then
+if rightMouseDown and orbitActive() then
+rotateCamera(Vector2.new(input.Delta.X, input.Delta.Y), MOUSE_SENS)
+end
+elseif input.UserInputType == Enum.UserInputType.MouseWheel then
+if orbitActive() then
+camZoomXTarget = math.clamp(camZoomXTarget + input.Position.Z * WHEEL_SENS, MIN_ZOOM_X, MAX_ZOOM_X)
+end
+end
+end)
+UserInputService.InputEnded:Connect(function(input)
+if input.UserInputType == Enum.UserInputType.Touch then
+local wasPinch = touchCount >= 2
+if activeTouches[input] then
+activeTouches[input] = nil
+touchCount = math.max(touchCount - 1, 0)
+end
+lastPinchDist = nil
+-- После щипка зум сам встаёт на 0.5x или 1x (ближайшее)
+if wasPinch and ZOOM_SNAP and orbitActive() then
+camZoomXTarget = (camZoomXTarget < 0.75) and MIN_ZOOM_X or MAX_ZOOM_X
+end
+elseif input.UserInputType == Enum.UserInputType.MouseButton2 then
+rightMouseDown = false
+end
+end)
+-- Щипок, который перехватила игра (пальцы на её кнопках/интерфейсе): ловим жест напрямую.
+-- Если хотя бы один палец свободен, жест обрабатывает код выше (так не путается с джойстиком).
+do
+local pinchBase = 1
+UserInputService.TouchPinch:Connect(function(positions, scale, velocity, state, gameProcessed)
+if not orbitActive() or touchCount > 0 then return end
+if state == Enum.UserInputState.Begin then
+pinchBase = camZoomXTarget
+elseif state == Enum.UserInputState.Change then
+camZoomXTarget = math.clamp(pinchBase * scale, MIN_ZOOM_X, MAX_ZOOM_X)
+elseif state == Enum.UserInputState.End and ZOOM_SNAP then
+camZoomXTarget = (camZoomXTarget < 0.75) and MIN_ZOOM_X or MAX_ZOOM_X
+end
+end)
+end
+-- ================= ЦИКЛЫ =================
+-- NoClip: "Умный" (проход сквозь стены прыжком на другую сторону + защита от падения за карту)
+-- и "Классик" (отключение столкновений персонажа, как раньше, тоже с защитой от падения)
+do
+local noclipParts, noclipChar, noclipTime = {}, nil, 0
+local origCollide = setmetatable({}, { __mode = "k" })
+local classicWas = false
+local params = RaycastParams.new()
+params.FilterType = Enum.RaycastFilterType.Exclude
+local overlap = OverlapParams.new()
+overlap.FilterType = Enum.RaycastFilterType.Exclude
+local lastHop = 0
+local lastSafe, lastSafeTime, airTime = nil, 0, 0
+local lastChar = nil
+local MAX_WALL = 14   -- стены толще этого не проходим
+local CLEAR = 1.9     -- запас за стеной, чтобы не оказаться внутри неё
+local function restoreCollide()
+for part, v in pairs(origCollide) do
+if part.Parent then pcall(function() part.CanCollide = v end) end
+end
+origCollide = setmetatable({}, { __mode = "k" })
+end
+-- Место за стеной свободно и под ним есть земля (не пустота за картой)?
+local function spotOk(dest)
+local parts = Workspace:GetPartBoundsInBox(CFrame.new(dest), Vector3.new(2.2, 4.5, 2.2), overlap)
+for _, part in ipairs(parts) do
+if part.CanCollide then return false end
+end
+local ground = Workspace:Raycast(dest + Vector3.new(0, 2, 0), Vector3.new(0, -14, 0), params)
+return ground ~= nil
+end
+RunService.Stepped:Connect(function(_, dt)
+local mode = CamUtil.noclipMode
+local char = LocalPlayer.Character
+if mode == "off" or not char then
+if classicWas then
+classicWas = false
+restoreCollide()
+end
+lastSafe, airTime = nil, 0
+return
+end
+local root = char:FindFirstChild("HumanoidRootPart")
+local hum = char:FindFirstChildOfClass("Humanoid")
+if not root or not hum then return end
+local now = os.clock()
+if char ~= lastChar then
+lastChar = char
+lastSafe, airTime = nil, 0
+end
+params.FilterDescendantsInstances = { char }
+overlap.FilterDescendantsInstances = { char }
+-- Классик: отключаем столкновения деталей персонажа
+if mode == "classic" then
+classicWas = true
+if char ~= noclipChar or now - noclipTime > 1 then
+noclipChar = char
+noclipTime = now
+noclipParts = {}
+for _, d in ipairs(char:GetDescendants()) do
+if d:IsA("BasePart") then table.insert(noclipParts, d) end
+end
+end
+for i = 1, #noclipParts do
+local part = noclipParts[i]
+if part.CanCollide then
+if origCollide[part] == nil then origCollide[part] = true end
+part.CanCollide = false
+end
+end
+elseif classicWas then
+classicWas = false
+restoreCollide()
+end
+-- Защита от падения: запоминаем последнее безопасное место, и если упали за карту - возвращаем
+local onGround = hum.FloorMaterial ~= Enum.Material.Air
+if onGround then
+airTime = 0
+if now - lastSafeTime > 0.3 then
+local down = Workspace:Raycast(root.Position, Vector3.new(0, -8, 0), params)
+if down then
+lastSafe = root.Position
+lastSafeTime = now
+end
+end
+else
+airTime = airTime + dt
+end
+if lastSafe then
+local vy = root.AssemblyLinearVelocity.Y
+if root.Position.Y < lastSafe.Y - 30 or (airTime > 1.5 and vy < -60) then
+root.CFrame = CFrame.new(lastSafe + Vector3.new(0, 3, 0)) * root.CFrame.Rotation
+root.AssemblyLinearVelocity = Vector3.new(0, 0, 0)
+airTime = 0
+return
+end
+end
+-- Умный: упёрлись в стену - мгновенно оказываемся на другой стороне (внутри стены не бываем)
+if mode == "smart" and now - lastHop > 0.2 then
+local md = hum.MoveDirection
+local flat = Vector3.new(md.X, 0, md.Z)
+if flat.Magnitude > 0.1 then
+local dir = flat.Unit
+local origin = root.Position
+local hit = Workspace:Raycast(origin, dir * 2.6, params)
+if hit and hit.Instance and hit.Instance.CanCollide
+and not hit.Instance:IsA("Terrain") and math.abs(hit.Normal.Y) < 0.6 then
+-- обратный луч с дальней стороны: где стена заканчивается
+local wallParams = RaycastParams.new()
+wallParams.FilterType = Enum.RaycastFilterType.Include
+wallParams.FilterDescendantsInstances = { hit.Instance }
+local back = Workspace:Raycast(hit.Position + dir * MAX_WALL, -dir * MAX_WALL, wallParams)
+if back then
+for step = 0, 3 do
+local dest = back.Position + dir * (CLEAR + 1.5 * step)
+dest = Vector3.new(dest.X, origin.Y, dest.Z)
+if spotOk(dest) then
+root.CFrame = root.CFrame + (dest - origin)
+lastHop = now
+break
+end
+end
+end
+end
+end
+end
+end)
+end
+-- Камера: выполняется ПОСЛЕ стандартной камеры Roblox
+local function wrapAngle(a)
+return (a + math.pi) % (2 * math.pi) - math.pi
+end
+-- Мёртвая зона: значение двигается, только когда выходит за пределы +-db от прошлого
+local function applyDeadband(stable, value, db)
+local d = wrapAngle(value - stable)
+if math.abs(d) <= db then return stable end
+return wrapAngle(value - (d > 0 and db or -db))
+end
+-- Поворот одной детали за кадр (приращение угла) со своим состоянием оси и мёртвой зоной
+CamUtil.yawState = setmetatable({}, { __mode = "k" })
+function CamUtil.turnOf(part)
+local st = CamUtil.yawState[part]
+if not st then
+st = { axis = 1 }
+CamUtil.yawState[part] = st
+end
+local cf = part.CFrame
+local idx = st.axis
+local v = (idx == 1) and cf.LookVector or ((idx == 2) and cf.RightVector or cf.UpVector)
+if v.X * v.X + v.Z * v.Z < 0.12 then
+local best, bestM = idx, -1
+for i = 1, 3 do
+local a = (i == 1) and cf.LookVector or ((i == 2) and cf.RightVector or cf.UpVector)
+local m = a.X * a.X + a.Z * a.Z
+if m > bestM then best, bestM = i, m end
+end
+if best ~= idx then
+st.axis = best
+st.stable = nil
+idx = best
+v = (idx == 1) and cf.LookVector or ((idx == 2) and cf.RightVector or cf.UpVector)
+end
+end
+local yaw = math.atan2(-v.X, -v.Z)
+local diff = 0
+if st.stable then
+local stable = applyDeadband(st.stable, yaw, CamUtil.deadband or FOLLOW_DEADBAND)
+diff = wrapAngle(stable - st.stable)
+st.stable = stable
+else
+st.stable = yaw
+end
+return diff, st
+end
+-- Детали, по которым судим о повороте цели: корень, тело, основная деталь (поворот берём у той,
+-- которая реально крутится - у разных монстров крутится разное)
+function CamUtil.getTurnParts(model, facing)
+local now = os.clock()
+if CamUtil.candModel == model and CamUtil.cands and now - (CamUtil.candT or 0) < 1 then
+return CamUtil.cands
+end
+CamUtil.candModel, CamUtil.candT = model, now
+local list = {}
+local function add(part)
+if part and part:IsA("BasePart") and part.Parent then
+for _, q in ipairs(list) do
+if q == part then return end
+end
+list[#list + 1] = part
+end
+end
+add(facing)
+local hum = model:FindFirstChildOfClass("Humanoid")
+add(hum and hum.RootPart)
+add(model:FindFirstChild("HumanoidRootPart"))
+add(model:IsA("Model") and model.PrimaryPart or nil)
+add(CamUtil.getBodyPart(model))
+CamUtil.cands = list
+return list
+end
+-- ===== Жёсткая слежка за направлением тела (1-е лицо и камера на спине) =====
+-- Учимся, какая деталь и какая её ось смотрят "вперёд": пока цель бежит, сравниваем оси деталей
+-- с направлением бега. Так работает с любой моделью, как бы ни был повёрнут её меш.
+function CamUtil.learnHeading(model, parts, vel)
+local hd = CamUtil.hd
+if not hd or hd.model ~= model then
+hd = { model = model, score = {}, best = nil }
+CamUtil.hd = hd
+end
+if not vel or vel.Magnitude < 3 then return end
+local vx, vz = vel.X, vel.Z
+local vm = math.sqrt(vx * vx + vz * vz)
+if vm < 0.01 then return end
+vx, vz = vx / vm, vz / vm
+local bestScore, bestPart, bestAxis = 0.5, nil, nil
+for _, part in ipairs(parts) do
+if part.Parent then
+local cf = part.CFrame
+local sc = hd.score[part]
+if not sc then
+sc = { 0, 0, 0, 0, 0, 0 }
+hd.score[part] = sc
+end
+for i, ax in ipairs(CamUtil.tiltAxes) do
+local w = cf:VectorToWorldSpace(ax)
+local m = math.sqrt(w.X * w.X + w.Z * w.Z)
+local val = 0
+if m > 0.5 then val = (w.X * vx + w.Z * vz) / m end
+sc[i] = sc[i] + (val - sc[i]) * 0.08
+if sc[i] > bestScore then bestScore, bestPart, bestAxis = sc[i], part, ax end
+end
+end
+end
+if bestPart then hd.best = { part = bestPart, axis = bestAxis } end
+end
+-- Куда смотрит тело цели (угол вокруг вертикали)
+function CamUtil.bodyHeading(facing)
+local hd = CamUtil.hd
+if hd and hd.best and hd.best.part.Parent then
+local w = hd.best.part.CFrame:VectorToWorldSpace(hd.best.axis)
+if w.X * w.X + w.Z * w.Z > 0.2 then
+return math.atan2(-w.X, -w.Z)
+end
+end
+-- пока не научились: направление бега, иначе "вперёд" главной детали
+if followMoving and followVel.Magnitude > 0.5 then
+return math.atan2(-followVel.X, -followVel.Z)
+end
+if facing and facing.Parent then
+local lv = facing.CFrame.LookVector
+if lv.X * lv.X + lv.Z * lv.Z > 0.1 then return math.atan2(-lv.X, -lv.Z) end
+end
+return nil
+end
+-- Камера всегда по направлению тела: плавно, но до конца. Свайп - временный сдвиг,
+-- после паузы камера сама возвращается в центр тела.
+function CamUtil.followHeading(dt, safeDt, facing, model)
+local parts = CamUtil.getTurnParts(model, facing)
+CamUtil.learnHeading(model, parts, followMoving and followVel or nil)
+local heading = CamUtil.bodyHeading(facing)
+local now = os.clock()
+local T = CamUtil.hs
+if not T or T.model ~= model or now - T.t > 0.2 then
+T = { model = model, base = camYaw, vel = 0, rate = 0, last = heading or camYaw, t = now }
+CamUtil.hs = T
+CamUtil.userOffset = 0
+end
+T.t = now
+if heading then
+local err = wrapAngle(heading - T.base)
+local tSlow, tFast = CHEST_FOLLOW.TURN_TIME, CHEST_FOLLOW.TURN_TIME_FAST
+local turnTime = tSlow - (tSlow - tFast) * math.clamp(math.abs(err) / math.rad(60), 0, 1)
+local omega = 2 / turnTime
+local x = omega * safeDt
+local damp = 1 / (1 + x + 0.48 * x * x + 0.235 * x * x * x)
+local change = -err
+local temp = (T.vel + omega * change) * safeDt
+T.vel = (T.vel - omega * temp) * damp
+T.base = wrapAngle(T.base + err + (change + temp) * damp)
+-- скорость поворота самого тела (для кружка джойстика)
+local hr = math.clamp(wrapAngle(heading - T.last) / safeDt, -12, 12)
+T.last = heading
+T.rate = T.rate + (hr - T.rate) * (1 - math.exp(-dt * 12))
+bodyTurnRate = -T.rate
+end
+-- сдвиг от свайпа возвращается к нулю, когда палец отпущен
+local off = CamUtil.userOffset or 0
+local touching = touchCount > 0 or rightMouseDown
+if not touching and CHEST_FOLLOW.RECENTER_TIME > 0
+and now - (CamUtil.lastLook or 0) > CHEST_FOLLOW.RECENTER_DELAY then
+off = off * math.exp(-dt / CHEST_FOLLOW.RECENTER_TIME)
+if math.abs(off) < 0.002 then off = 0 end
+end
+off = wrapAngle(off)
+CamUtil.userOffset = off
+camYaw = T.base + off
+lastBodyYaw = T.base
+CamUtil.yawAxis = 1
+end
+-- Приоритет ПОСЛЕ камеры игры: если игра сама двигает камеру, последнее слово остаётся за нами
+RunService:BindToRenderStep("DirectorCamera", Enum.RenderPriority.Last.Value - 1, function(dt)
+if not isSpectating then return end
+dt = math.min(dt, 0.1) -- скачок кадра не должен резко дёргать камеру
+-- Цель пропала / удалена
+if not spectateTarget or not spectateTarget.Parent or not spectateTarget:IsDescendantOf(Workspace) then
+-- держим камеру на месте и ищем ту же модель рядом; если не нашли за 4 сек - выходим
+CamUtil.lostTime = (CamUtil.lostTime or 0) + dt
+if spectateTarget and not CamUtil.searching then
+CamUtil.searching = true
+targetLabel.Text = "🔎 Ищу цель…"
+task.spawn(CamUtil.reacquire, spectateTarget)
+end
+if CamUtil.lostTime > 4 then
+CamUtil.lostTime = 0
+stopSpectate()
+targetLabel.Text = "⚠️ Цель потеряна"
+end
+return
+end
+-- Плавный зум-обзор 0.5x ... 1x
+camZoomXTarget = math.clamp(camZoomXTarget, MIN_ZOOM_X, MAX_ZOOM_X)
+camZoomX = camZoomX + (camZoomXTarget - camZoomX) * (1 - math.exp(-dt * ZOOM_SMOOTH))
+-- Тело и руки цели видимы всегда; в 1-м лице голова и лицо скрыты (только NPC, не вы).
+-- В режиме "камера на груди" голова определяется по имени и высоте над грудью.
+-- Применяется при смене режима и несколько раз в секунду (а не каждый кадр)
+visTimer = visTimer + dt
+if firstPersonMode ~= lastHideHead or visTimer > 0.15 then
+visTimer = 0
+lastHideHead = firstPersonMode
+local chest = nil
+if firstPersonMode then
+local f = CamUtil.cachedFocus(spectateTarget)
+if f and CamUtil.useChest(spectateTarget, f) then
+local top, h = CamUtil.getBackAnchor(spectateTarget, f)
+if top then
+chest = {
+limitY = (top.Y - h) + h * (CHEST.HEIGHT + CHEST.HEAD_MARGIN),
+body = CamUtil.getBodyPart(spectateTarget),
+}
+end
+end
+end
+forceTargetVisible(firstPersonMode, chest)
+end
+if Camera.CameraType ~= Enum.CameraType.Scriptable then
+Camera.CameraType = Enum.CameraType.Scriptable
+end
+local wantFov = fovForZoom(camZoomX)
+if math.abs(Camera.FieldOfView - wantFov) > 0.02 then
+Camera.FieldOfView = wantFov
+end
+if camLockEnabled then
+if next(CamUtil.yawState) then CamUtil.yawState = setmetatable({}, { __mode = "k" }) end
+lastBodyYaw = nil
+bodyTurnRate = 0
+pendingTurn = 0
+lastHeadingSource = nil
+followLastPos = nil
+lastMoveYaw = nil
+followTurnRate = 0
+smoothAnchor = nil
+anchorLead = Vector3.new(0, 0, 0)
+if camLockTarget and camLockTarget.Parent and camLockOffset then
+Camera.CFrame = camLockTarget.CFrame * camLockOffset
+else
+disableLock()
+end
+return
+end
+local focus, facingPart = CamUtil.cachedFocus(spectateTarget)
+if not focus or not focus.Parent then
+CamUtil.fc = nil
+CamUtil.lostTime = (CamUtil.lostTime or 0) + dt
+if CamUtil.lostTime > 4 then
+CamUtil.lostTime = 0
+stopSpectate()
+targetLabel.Text = "⚠️ Цель потеряна"
+end
+return
+end
+CamUtil.lostTime = 0
+CamUtil.lastFocusPos = focus.Position
+-- Камера "над спиной": для моделей, у которых нет головы (бабуины и т.п.), в 3-м лице
+-- берём верхнюю точку над телом, а не случайную деталь вроде нижней руки.
+local backPoint, backHeight = nil, nil
+if not firstPersonMode and not CamUtil.isHead(focus) then
+backPoint, backHeight = CamUtil.getBackAnchor(spectateTarget, focus)
+end
+-- Чёткий режим: 1-е лицо с камерой на груди следит за телом без задержки
+local chestOn = firstPersonMode and CamUtil.useChest(spectateTarget, focus)
+local backMount = (not firstPersonMode) and CamUtil.useBack(spectateTarget, focus)
+local tight = chestOn or backMount
+local hard = firstPersonMode or backMount -- жёсткая слежка за направлением тела
+CamUtil.hsActive = hard
+CamUtil.deadband = tight and CHEST_FOLLOW.DEADBAND or nil
+local deadband = CamUtil.deadband or FOLLOW_DEADBAND
+-- Камера поворачивается вместе с целью. Два источника поворота:
+--  1) цель крутит телом -> повторяем поворот тела;
+--  2) тело не крутится, но цель меняет направление ходьбы/бега -> поворачиваем по направлению движения.
+if firstPersonMode or FOLLOW_TURN_THIRD_PERSON then
+local facing = facingPart
+if facing and not facing.Parent then facing = nil end
+local safeDt = math.max(dt, 1 / 240)
+-- Скорость цели считаем по корню/телу (он качается заметно меньше головы и рук)
+local pos = facing and facing.Position or focus.Position
+if followLastPos then
+local d = pos - followLastPos
+if d.Magnitude < 50 then
+local v = Vector3.new(d.X, 0, d.Z) / safeDt
+followVel = followVel:Lerp(v, 1 - math.exp(-dt * (tight and CHEST_FOLLOW.VEL_SMOOTH or FOLLOW_VEL_SMOOTH)))
+else
+followVel = Vector3.new(0, 0, 0)
+end
+end
+followLastPos = pos
+local speed = followVel.Magnitude
+if followMoving then
+if speed < FOLLOW_STOP_SPEED then followMoving = false end
+elseif speed > (tight and CHEST_FOLLOW.MOVE_SPEED or FOLLOW_MOVE_SPEED) then
+followMoving = true
+end
+-- Поворот тела: берём деталь, которая крутится сильнее всего в этот кадр
+local faceDiff = 0
+local parts = CamUtil.getTurnParts(spectateTarget, facing)
+for i = 1, #parts do
+local part = parts[i]
+if part.Parent then
+local d, st = CamUtil.turnOf(part)
+if part == facing then
+-- для 1-го лица: запоминаем угол основной детали
+CamUtil.yawAxis = st.axis
+lastBodyYaw = st.stable
+end
+if math.abs(d) > math.abs(faceDiff) then faceDiff = d end
+end
+end
+if #parts == 0 then lastBodyYaw = nil end
+-- Поворот направления движения (приращение за кадр)
+local moveDiff = 0
+if followMoving then
+local moveYaw = math.atan2(-followVel.X, -followVel.Z)
+if lastMoveYaw then
+local stable = applyDeadband(lastMoveYaw, moveYaw, deadband)
+moveDiff = wrapAngle(stable - lastMoveYaw)
+lastMoveYaw = stable
+else
+lastMoveYaw = moveYaw
+end
+else
+lastMoveYaw = nil
+end
+if hard then
+-- Жёсткая слежка: камера всегда по направлению тела цели (1-е лицо и камера на спине)
+CamUtil.followHeading(dt, safeDt, facing, spectateTarget)
+pendingTurn = 0
+followTurnRate = 0
+else
+-- Берём БОЛЬШИЙ из двух поворотов (тело или направление движения): резкий разворот тела
+-- камера отрабатывает сразу, а плавные повороты на ходу - по направлению бега.
+-- Складывать нельзя: поворот посчитался бы дважды.
+pendingTurn = pendingTurn + ((math.abs(faceDiff) >= math.abs(moveDiff)) and faceDiff or moveDiff)
+-- Критически демпфированное сглаживание (как SmoothDamp): мягкий разгон и мягкая остановка,
+-- без рывков и перелёта. Камера доворачивается "как будто вы сами поворачиваете её".
+-- Чем резче поворот цели, тем быстрее камера догоняет (и плавно замедляется к концу)
+local mag = math.abs(pendingTurn)
+local tSlow = tight and CHEST_FOLLOW.TURN_TIME or FOLLOW_TURN_TIME
+local tFast = tight and CHEST_FOLLOW.TURN_TIME_FAST or FOLLOW_TURN_TIME_FAST
+local turnTime = tSlow - (tSlow - tFast) * math.clamp(mag / math.rad(60), 0, 1)
+local omega = 2 / turnTime
+local x = omega * safeDt
+local damp = 1 / (1 + x + 0.48 * x * x + 0.235 * x * x * x)
+local p = -pendingTurn
+local temp = (followTurnRate + omega * p) * safeDt
+followTurnRate = (followTurnRate - omega * temp) * damp
+local pNew = (p + temp) * damp
+local applied = pNew - p
+pendingTurn = -pNew
+camYaw = camYaw + applied
+bodyTurnRate = -applied / safeDt
+end
+else
+lastBodyYaw = nil
+lastMoveYaw = nil
+lastHeadingSource = nil
+followLastPos = nil
+pendingTurn = 0
+followTurnRate = 0
+bodyTurnRate = 0
+end
+local rot = CFrame.fromOrientation(camPitch, camYaw, 0)
+-- Наклон камеры вместе с телом цели (подглядывает из-за стены, пригибается, прыгает)
+local tiltCF, tiltPivot = nil, nil
+if CHEST.TILT_STRENGTH > 0 and ((firstPersonMode and tight) or backMount) then
+tiltCF, tiltPivot = CamUtil.stepTilt(dt, spectateTarget, facingPart)
+elseif CamUtil.tilt then
+CamUtil.tilt = nil
+end
+if tiltCF then rot = tiltCF * rot end
+local anchor
+local distance
+if firstPersonMode then
+anchor = nil
+-- Камера на груди (бабуины и модели без обычной головы) или обычные "глаза"
+if CamUtil.useChest(spectateTarget, focus) then
+local push = math.clamp(followVel.Magnitude * CHEST.SPEED_PUSH, 0, CHEST.MAX_PUSH)
+anchor = CamUtil.getChestPoint(spectateTarget, focus, getForwardDirection(spectateTarget, focus), push)
+end
+anchor = anchor or getEyePosition(spectateTarget, focus)
+if tiltCF and tiltPivot then
+anchor = tiltPivot + tiltCF:VectorToWorldSpace(anchor - tiltPivot)
+end
+distance = 0
+elseif backMount then
+-- Камера на спине: низко, близко, и вместе с телом наклоняется
+local mount, pivot = CamUtil.getBackMount(spectateTarget, focus, getForwardDirection(spectateTarget, focus))
+if mount then
+anchor = mount
+if tiltCF and pivot then anchor = pivot + tiltCF:VectorToWorldSpace(mount - pivot) end
+distance = CHEST.BACK_DIST * (1 + (1 - camZoomX) * 2 * CHEST.BACK_ZOOM_DIST)
+else
+anchor = focus.Position + Vector3.new(0, thirdLift, 0)
+distance = thirdDistance
+end
+elseif backPoint then
+-- над затылком/спиной: чуть выше самой верхней точки модели
+anchor = backPoint + Vector3.new(0, math.clamp((backHeight or 5) * 0.04, 0.2, 0.8), 0)
+distance = thirdDistance
+else
+anchor = focus.Position + Vector3.new(0, thirdLift, 0)
+distance = thirdDistance
+end
+-- Сглаживаем точку камеры: убирает дёрганье от анимации модели и редких обновлений сети.
+-- При беге добавляется упреждение, чтобы камера не отставала от головы.
+local leadTarget = Vector3.new(0, 0, 0)
+if followMoving and not tight then
+leadTarget = followVel / ANCHOR_SMOOTH
+if leadTarget.Magnitude > 3 then leadTarget = leadTarget.Unit * 3 end
+end
+-- упреждение меняется плавно, чтобы камера не "подпрыгивала" при старте/остановке цели
+anchorLead = anchorLead:Lerp(leadTarget, 1 - math.exp(-dt * 5))
+local targetAnchor = anchor + anchorLead
+if not smoothAnchor or (targetAnchor - smoothAnchor).Magnitude > 20 then
+smoothAnchor = targetAnchor
+else
+local delta = targetAnchor - smoothAnchor
+local kH = 1 - math.exp(-dt * (tight and (backMount and 30 or CHEST_FOLLOW.ANCHOR_SMOOTH) or ANCHOR_SMOOTH))
+local kV = 1 - math.exp(-dt * (tiltCF and 25 or ANCHOR_SMOOTH_VERTICAL))
+smoothAnchor = Vector3.new(
+smoothAnchor.X + delta.X * kH,
+smoothAnchor.Y + delta.Y * kV,
+smoothAnchor.Z + delta.Z * kH
+)
+end
+anchor = smoothAnchor
+local camPos = anchor - rot.LookVector * distance
+if not firstPersonMode then
+-- стены и пол не закрывают обзор: камера подъезжает ближе, если на пути препятствие
+-- луч пускаем ~20 раз в секунду (не каждый кадр), фильтр обновляем только при смене цели
+local rayChar = LocalPlayer.Character
+if CamUtil.rayTarget ~= spectateTarget or CamUtil.rayChar ~= rayChar then
+CamUtil.rayTarget, CamUtil.rayChar = spectateTarget, rayChar
+camRayParams.FilterDescendantsInstances = { spectateTarget, rayChar }
+CamUtil.rayTime = 0
+end
+CamUtil.rayTime = (CamUtil.rayTime or 0) - dt
+if CamUtil.rayTime <= 0 or not CamUtil.rayAllowed or CamUtil.rayDist ~= distance then
+CamUtil.rayTime = 0.05
+CamUtil.rayDist = distance
+local hit = Workspace:Raycast(anchor, camPos - anchor, camRayParams)
+local a = distance
+if hit then a = math.max((hit.Position - anchor).Magnitude - 0.5, 1.5) end
+CamUtil.rayAllowed = a
+end
+local allowed = math.min(CamUtil.rayAllowed, distance)
+if allowed < camDistNow then
+camDistNow = allowed
+else
+camDistNow = camDistNow + (allowed - camDistNow) * (1 - math.exp(-dt * 6))
+end
+camPos = anchor - rot.LookVector * math.min(camDistNow, distance)
+end
+Camera.CFrame = CFrame.new(camPos) * rot
+-- Анти-провал: если камера оказалась ВНУТРИ детали тела цели (бросок, удар, наклон при беге),
+-- эта деталь прячется, пока камера не выйдет из неё. Руки и остальное тело остаются видны.
+if firstPersonMode and tight then
+local hidden = CamUtil.insideHidden
+local changed = false
+for i = 1, #visibleParts do
+local part = visibleParts[i]
+if part and part.Parent then
+local sz = part.Size
+local l = part.CFrame:PointToObjectSpace(camPos)
+local k = hidden[part] and CHEST.INSIDE_SHOW or CHEST.INSIDE_HIDE
+local inside = math.abs(l.X) < sz.X * 0.5 * k
+and math.abs(l.Y) < sz.Y * 0.5 * k
+and math.abs(l.Z) < sz.Z * 0.5 * k
+if inside ~= (hidden[part] == true) then
+hidden[part] = inside or nil
+part.LocalTransparencyModifier = inside and 1 or 0
+changed = true
+end
+end
+end
+if changed then visTimer = 1 end -- сразу пересчитать скрытие головы на следующем кадре
+elseif next(CamUtil.insideHidden) then
+CamUtil.insideHidden = setmetatable({}, { __mode = "k" })
+end
+if firstPersonMode then
+-- Фокус держим впереди камеры: если фокус совпадает с камерой, стандартный скрипт
+-- Roblox считает это "1-м лицом" и делает ВАШ персонаж невидимым
+Camera.Focus = Camera.CFrame * CFrame.new(0, 0, -10)
+else
+Camera.Focus = CFrame.new(anchor)
+end
+-- Подпись режима и текущий зум
+local zoomTenths = math.floor(camZoomX * 10 + 0.5)
+if CamUtil.labelFP ~= firstPersonMode or CamUtil.labelTarget ~= spectateTarget
+or CamUtil.labelZoom ~= zoomTenths or lastLabelKey == nil then
+CamUtil.labelFP, CamUtil.labelTarget, CamUtil.labelZoom = firstPersonMode, spectateTarget, zoomTenths
+lastLabelKey = true
+targetLabel.Text = (firstPersonMode and "👁 Глазами: " or "🎥 Слежка: ")
+.. spectateTarget.Name .. string.format("  ·  %.1fx", camZoomX)
+end
+end)
+-- Своя камера 3-го лица (включается, когда игра держит вас в 1-м лице)
+do
+local selfParts, selfPartsChar, selfPartsTime = {}, nil, 0
+local rayParams = RaycastParams.new()
+rayParams.FilterType = Enum.RaycastFilterType.Exclude
+local rotTime, dotTime = 0, 0
+RunService:BindToRenderStep("DirectorSelfCam", Enum.RenderPriority.Last.Value + 2, function(dt)
+local sc = CamUtil.sc
+if not sc or isSpectating then return end
+local char = LocalPlayer.Character
+local root = char and char:FindFirstChild("HumanoidRootPart")
+if not root then return end
+dt = math.min(dt, 0.1)
+local now = os.clock()
+if Camera.CameraType ~= Enum.CameraType.Scriptable then
+Camera.CameraType = Enum.CameraType.Scriptable
+end
+-- зум-обзор 0.5x ... 1x
+camZoomXTarget = math.clamp(camZoomXTarget, MIN_ZOOM_X, MAX_ZOOM_X)
+camZoomX = camZoomX + (camZoomXTarget - camZoomX) * (1 - math.exp(-dt * ZOOM_SMOOTH))
+local wantFov = fovForZoom(camZoomX)
+if math.abs(Camera.FieldOfView - wantFov) > 0.02 then Camera.FieldOfView = wantFov end
+-- камера за спиной персонажа (стены не закрывают обзор)
+local head = char:FindFirstChild("Head")
+local anchor = ((head and head.Position) or root.Position) + Vector3.new(0, 0.8, 0)
+local rot = CFrame.fromOrientation(camPitch, camYaw, 0)
+local wanted = sc.dist
+local camPos = anchor - rot.LookVector * wanted
+rayParams.FilterDescendantsInstances = { char }
+local hit = Workspace:Raycast(anchor, camPos - anchor, rayParams)
+local allowed = wanted
+if hit then allowed = math.max((hit.Position - anchor).Magnitude - 0.5, 1.2) end
+if not sc.cur then sc.cur = wanted end
+if allowed < sc.cur then
+sc.cur = allowed
+else
+sc.cur = sc.cur + (allowed - sc.cur) * (1 - math.exp(-dt * 6))
+end
+camPos = anchor - rot.LookVector * math.min(sc.cur, wanted)
+Camera.CFrame = CFrame.new(camPos) * rot
+Camera.Focus = CFrame.new(anchor)
+-- персонаж виден (игра в 1-м лице прячет его)
+if char ~= selfPartsChar or now - selfPartsTime > 2 then
+selfPartsChar = char
+selfPartsTime = now
+selfParts = {}
+for _, d in ipairs(char:GetDescendants()) do
+if d:IsA("BasePart") then table.insert(selfParts, d) end
+end
+end
+for i = 1, #selfParts do
+local part = selfParts[i]
+if part.LocalTransparencyModifier ~= 0 then part.LocalTransparencyModifier = 0 end
+end
+-- персонаж поворачивается по направлению ходьбы
+if now - rotTime > 0.5 then
+rotTime = now
+forceMovementRotation()
+end
+-- точка-прицел 1-го лица: прячем мелкие элементы ровно в центре экрана
+for obj in pairs(sc.shown) do
+if obj.Parent and obj.Visible then obj.Visible = false end
+end
+if now - dotTime > 0.25 then
+dotTime = now
+pcall(function()
+if LocalPlayer.CameraMode ~= Enum.CameraMode.Classic then
+LocalPlayer.CameraMode = Enum.CameraMode.Classic
+end
+local pg = LocalPlayer:FindFirstChild("PlayerGui")
+if not pg then return end
+local vp = Camera.ViewportSize
+local inset = game:GetService("GuiService"):GetGuiInset()
+for _, dy in ipairs({ 0, inset.Y }) do
+for _, o in ipairs(pg:GetGuiObjectsAtPosition(vp.X / 2, vp.Y / 2 + dy)) do
+if sc.shown[o] == nil and o.Visible
+and not o:IsDescendantOf(ScreenGui) and not o:IsDescendantOf(OverlayGui) then
+local sz = o.AbsoluteSize
+if sz.X > 0 and sz.Y > 0 and sz.X <= 16 and sz.Y <= 16 then
+sc.shown[o] = true
+o.Visible = false
+end
+end
+end
+end
+end)
+end
+end)
+end
+-- Ваш персонаж всегда виден, пока идёт слежка за целью.
+-- Выполняется в самом конце кадра, после скриптов камеры игры и Roblox.
+-- Меняется только LocalTransparencyModifier (реальная Transparency не трогается).
+do
+local selfParts, selfPartsChar, selfPartsTime = {}, nil, 0
+local rotationTime = 0
+RunService:BindToRenderStep("DirectorSelfVisible", Enum.RenderPriority.Last.Value, function()
+if not isSpectating then return end
+local char = LocalPlayer.Character
+if not char then return end
+local now = os.clock()
+if char ~= selfPartsChar or now - selfPartsTime > 2 then
+selfPartsChar = char
+selfPartsTime = now
+selfParts = {}
+for _, d in ipairs(char:GetDescendants()) do
+if d:IsA("BasePart") then table.insert(selfParts, d) end
+end
+end
+for i = 1, #selfParts do
+local part = selfParts[i]
+if part.LocalTransparencyModifier ~= 0 then
+part.LocalTransparencyModifier = 0
+end
+end
+-- настройки поворота персонажа проверяем 2 раза в секунду, а не каждый кадр
+if now - rotationTime > 0.5 then
+rotationTime = now
+forceMovementRotation()
+end
+end)
+end
+-- Яркость применяется в CamUtil.brightStart (каждый кадр), пока уровень больше 0
