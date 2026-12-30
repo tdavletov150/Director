@@ -607,11 +607,11 @@ CamUtil.fx = { saved = {}, lighting = nil, part = nil, light = nil, conn = nil, 
 CamUtil.lightProps = { "Ambient", "OutdoorAmbient", "Brightness", "FogStart", "FogEnd", "GlobalShadows",
 "ClockTime", "ExposureCompensation", "EnvironmentDiffuseScale", "EnvironmentSpecularScale" }
 CamUtil.brightLevels = {
--- "Мягкий хоррор": заметно светлее стандарта, но атмосфера, туман, тени и время суток игры остаются
-[1] = { soft = true, amb = 75, bri = 1.5, exp = 0.35, cc = 0.03, atm = 0.8, lr = 28, lb = 0.45 },
-[2] = { amb = 110, bri = 2, exp = 0.6, cc = 0.04, atm = 0.6, lr = 0,  lb = 0 },
-[3] = { amb = 190, bri = 3, exp = 1.5, cc = 0.12, atm = 0.25, lr = 45, lb = 1.2 },
-[4] = { amb = 255, bri = 5, exp = 2.8, cc = 0.25, atm = 0,    lr = 60, lb = 2.5 },
+-- "Мягкий хоррор": заметно светлее стандарта, без вспышек и пересвета неба
+[1] = { soft = true, amb = 95, bri = 1.1, exp = 0.0, cc = 0.02, atm = 0.85, lr = 26, lb = 0.35 },
+[2] = { amb = 135, bri = 1.3, exp = 0.05, cc = 0.03, atm = 0.65, lr = 0,  lb = 0 },
+[3] = { amb = 205, bri = 1.8, exp = 0.2, cc = 0.06, atm = 0.3, lr = 40, lb = 0.9 },
+[4] = { amb = 255, bri = 2.4, exp = 0.45, cc = 0.12, atm = 0.1, lr = 55, lb = 1.5 },
 }
 function CamUtil.fxSave(inst)
 local fx = CamUtil.fx
@@ -623,6 +623,10 @@ elseif inst:IsA("Atmosphere") then
 rec = { Density = inst.Density, Haze = inst.Haze }
 elseif inst:IsA("DepthOfFieldEffect") then
 rec = { Enabled = inst.Enabled }
+elseif inst:IsA("BloomEffect") then
+rec = { Enabled = inst.Enabled, Intensity = inst.Intensity, Size = inst.Size, Threshold = inst.Threshold }
+elseif inst:IsA("SunRaysEffect") then
+rec = { Enabled = inst.Enabled, Intensity = inst.Intensity }
 else
 return nil
 end
@@ -675,8 +679,8 @@ setL("Ambient", amb)
 setL("OutdoorAmbient", amb)
 setL("Brightness", L.bri)
 setL("ExposureCompensation", L.exp)
-setL("EnvironmentDiffuseScale", 1)
-setL("EnvironmentSpecularScale", 1)
+setL("EnvironmentDiffuseScale", L.soft and 0.4 or 0.3)
+setL("EnvironmentSpecularScale", 0)
 -- Эффекты игры (затемнение, туман, размытие глубины) - несколько раз в секунду
 if scan then
 local function fix(inst)
@@ -695,6 +699,13 @@ inst.Density = rec.Density * L.atm
 inst.Haze = rec.Haze * L.atm
 elseif inst:IsA("DepthOfFieldEffect") then
 if level >= 2 then inst.Enabled = false end
+elseif inst:IsA("BloomEffect") then
+-- Убираем резкий блик/вспышку неба и белых объектов при повышении яркости
+inst.Enabled = false
+inst.Intensity = 0
+elseif inst:IsA("SunRaysEffect") then
+inst.Enabled = false
+inst.Intensity = 0
 end
 end
 for _, inst in ipairs(Lighting:GetDescendants()) do pcall(fix, inst) end
@@ -2478,7 +2489,10 @@ if cx and mouseIsCompact(szX, szY, vpX, vpY) then
 -- Не трогаем центр (сердечки, полоску, ключи, а также надписи зажатия/открытия дверей по центру экрана)
 local inKeepBand = (cx >= 0.28 and cx <= 0.72 and (cy <= 0.22 or cy >= 0.72))
 local inCenterPrompt = (cx >= 0.28 and cx <= 0.72 and cy >= 0.25 and cy <= 0.75)
-if not inKeepBand and not inCenterPrompt then
+local isTinyDot = szX <= 30 and szY <= 30 and (not d:IsA("TextLabel") or (d.Text or "") == "" or d.Text == "." or d.Text == "•" or d.Text == "+")
+if isTinyDot and cx >= 0.42 and cx <= 0.58 and cy >= 0.40 and cy <= 0.60 then
+mouseGhostSelf(d)
+elseif not inKeepBand and not inCenterPrompt then
 mouseGhostSelf(d)
 end
 end
