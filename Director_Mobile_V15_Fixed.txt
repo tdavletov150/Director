@@ -2266,10 +2266,44 @@ if string.find(low, kw, 1, true) then return true end
 end
 return false
 end
+local function mouseInRightButtonZone(inst)
+local vp = Camera.ViewportSize
+if vp.X <= 0 or vp.Y <= 0 then return false end
+local pos, sz = inst.AbsolutePosition, inst.AbsoluteSize
+if sz.X <= 0 or sz.Y <= 0 then return false end
+local cx = (pos.X + sz.X * 0.5) / vp.X
+local cy = (pos.Y + sz.Y * 0.5) / vp.Y
+return cx >= 0.65 and cy >= 0.25 and sz.X <= vp.X * 0.35 and sz.Y <= vp.Y * 0.35
+end
+local function mouseInCenterKeepZone(inst)
+local vp = Camera.ViewportSize
+if vp.X <= 0 or vp.Y <= 0 then return false end
+local pos, sz = inst.AbsolutePosition, inst.AbsoluteSize
+if sz.X <= 0 or sz.Y <= 0 then return false end
+local cx = (pos.X + sz.X * 0.5) / vp.X
+local cy = (pos.Y + sz.Y * 0.5) / vp.Y
+-- 3 сердечка снизу по центру
+if cx >= 0.33 and cx <= 0.67 and cy >= 0.72 and cy <= 0.96 and sz.X <= vp.X * 0.30 and sz.Y <= vp.Y * 0.16 then
+return true
+end
+-- Нижняя белая полоска по центру снизу
+if cx >= 0.20 and cx <= 0.80 and cy >= 0.78 and sz.X >= vp.X * 0.10 and sz.Y <= 34 then
+return true
+end
+-- Ключи сверху по центру
+if cx >= 0.30 and cx <= 0.70 and cy <= 0.22 and sz.X <= vp.X * 0.30 and sz.Y <= vp.Y * 0.18 then
+return true
+end
+return false
+end
 local function mouseIsActionObj(inst)
 if hasKeyword(inst.Name, mouseActionKw) then return true end
 if inst:IsA("TextButton") or inst:IsA("TextLabel") then
 if hasKeyword(inst.Text, mouseActionKw) then return true end
+end
+if inst:IsA("GuiObject") and mouseInRightButtonZone(inst) then
+-- Любой компактный круг/кнопка справа (даже если фон/заливка — отдельный Frame!)
+if inst:IsA("TextButton") or inst:IsA("ImageButton") then return true end
 end
 if inst:IsA("TextButton") or inst:IsA("ImageButton") then
 local vp = Camera.ViewportSize
@@ -2277,10 +2311,8 @@ if vp.X > 0 and vp.Y > 0 then
 local pos, sz = inst.AbsolutePosition, inst.AbsoluteSize
 local cx = (pos.X + sz.X * 0.5) / vp.X
 local cy = (pos.Y + sz.Y * 0.5) / vp.Y
--- Кнопки действий справа (CROUCH / RUN / LIGHT и т.п.) и зона джойстика слева снизу
 if sz.X >= 28 and sz.Y >= 28 and sz.X <= vp.X * 0.35 and sz.Y <= vp.Y * 0.35 then
-if cx >= 0.65 and cy >= 0.25 then return true end
-if cx <= 0.35 and cy >= 0.50 then return true end
+if cx <= 0.35 and cy >= 0.55 then return true end
 end
 end
 end
@@ -2289,28 +2321,32 @@ end
 local function mouseIsKeepObj(inst)
 if not inst:IsA("GuiObject") then return false end
 if inst:IsA("TextButton") or inst:IsA("ImageButton") then return false end
-if mouseIsActionObj(inst) then return false end
-if hasKeyword(inst.Name, mouseKeepKw) then return true end
+-- Никогда не оставляем кнопки справа (кружки CROUCH/RUN/LIGHT и их внутренние слои Fill/Circle/BG!)
+if mouseInRightButtonZone(inst) then return false end
+-- Позиция должна быть именно в центре (сердечки снизу, полоска снизу, ключи сверху)
 local vp = Camera.ViewportSize
 if vp.X > 0 and vp.Y > 0 then
 local pos, sz = inst.AbsolutePosition, inst.AbsoluteSize
 if sz.X > 0 and sz.Y > 0 then
 local cx = (pos.X + sz.X * 0.5) / vp.X
 local cy = (pos.Y + sz.Y * 0.5) / vp.Y
--- Нижняя белая полоска (широкая и тонкая по центру снизу)
-if sz.X >= vp.X * 0.10 and sz.Y <= 30 and cx >= 0.20 and cx <= 0.80 and cy >= 0.78 then
-return true
+-- Всё, что на краях экрана (левые кнопки RADAR/NIGHT VISION, правые кнопки) — НЕ keep
+if cx < 0.25 or cx > 0.75 then return false end
+if cy > 0.22 and cy < 0.72 then return false end
 end
--- 3 сердечка по центру снизу (над полоской)
-if sz.X <= vp.X * 0.28 and sz.Y <= vp.Y * 0.16 and cx >= 0.33 and cx <= 0.67 and cy >= 0.72 and cy <= 0.96 then
+end
+if mouseIsActionObj(inst) then return false end
+if hasKeyword(inst.Name, mouseKeepKw) then return true end
+if mouseInCenterKeepZone(inst) then
 if inst:IsA("ImageLabel") or (inst.Name ~= "Frame" and not hasKeyword(inst.Name, { "slot", "tool", "hotbar", "backpack", "flashlight", "timer" })) then
 return true
 end
-end
--- Ключи сверху по центру
-if sz.X <= vp.X * 0.30 and sz.Y <= vp.Y * 0.18 and cx >= 0.30 and cx <= 0.70 and cy <= 0.22 then
-return true
-end
+-- Широкая тонкая полоска снизу по центру может называться просто Frame
+local pos, sz = inst.AbsolutePosition, inst.AbsoluteSize
+if vp.X > 0 and sz.X >= vp.X * 0.10 and sz.Y <= 34 then
+local cx = (pos.X + sz.X * 0.5) / vp.X
+local cy = (pos.Y + sz.Y * 0.5) / vp.Y
+if cx >= 0.20 and cx <= 0.80 and cy >= 0.78 then return true end
 end
 end
 return false
@@ -2344,11 +2380,14 @@ local p = btn.Parent
 if not p or not p:IsA("GuiObject") then return end
 local vp = Camera.ViewportSize
 local sz = p.AbsoluteSize
-if vp.X > 0 and sz.X > 0 and sz.Y > 0 and sz.X <= vp.X * 0.28 and sz.Y <= vp.Y * 0.35 then
+if vp.X > 0 and sz.X > 0 and sz.Y > 0 and sz.X <= vp.X * 0.35 and sz.Y <= vp.Y * 0.45 then
 mouseGhostSelf(p)
 for _, c in ipairs(p:GetChildren()) do
+-- Скрываем также соседние слои (фон/кружок/рамку) внутри компактного контейнера кнопки!
 if c:IsA("UIStroke") or c:IsA("UIGradient") then
 mouseGhostSelf(c)
+elseif c:IsA("GuiObject") and not (c:IsA("TextButton") or c:IsA("ImageButton")) and not mouseIsKeepObj(c) then
+mouseGhostTree(c)
 end
 end
 end
@@ -2356,31 +2395,34 @@ end
 local function mouseWalk(parent, memo)
 for _, child in ipairs(parent:GetChildren()) do
 if child:IsA("GuiObject") then
+-- Правая зона кнопок (CROUCH/RUN/LIGHT): всегда полностью прозрачное дерево (работает, но 0% видимо)
+if mouseInRightButtonZone(child) then
+mouseGhostTree(child)
+mouseHideWrapper(child)
+else
 local f = mouseFlags(child, memo)
 local hasKeep = bit32.band(f, 1) ~= 0
 local hasAct = bit32.band(f, 2) ~= 0
 if hasAct and not hasKeep then
--- Кнопка действия (CROUCH/RUN/LIGHT/джойстик): 100% невидима каждый кадр, но РАБОТАЕТ
 mouseGhostTree(child)
 mouseHideWrapper(child)
 elseif hasKeep and not hasAct then
--- 3 сердечка / полоска / ключи: НЕ ТРОГАЕМ
+-- 3 сердечка / нижняя полоска / ключи сверху: НЕ ТРОГАЕМ
 elseif hasKeep and hasAct then
--- Общий контейнер: делаем невидимым только сам фон/рамку и идём внутрь
 mouseGhostSelf(child)
 for _, c in ipairs(child:GetChildren()) do
 if c:IsA("UIStroke") then mouseGhostSelf(c) end
 end
 mouseWalk(child, memo)
 else
--- Остальной мусор (таймер и т.п.): прячем
 if savedGuiStates[child] == nil then savedGuiStates[child] = child.Visible end
 pcall(function() child.Visible = false end)
 CamUtil.forceHidden[child] = true
 end
+end
 elseif child:IsA("UIStroke") then
 local pf = mouseFlags(parent, memo)
-if bit32.band(pf, 1) == 0 then
+if bit32.band(pf, 1) == 0 or (parent:IsA("GuiObject") and mouseInRightButtonZone(parent)) then
 mouseGhostSelf(child)
 end
 end
@@ -2432,6 +2474,7 @@ end)
 end
 end
 local function rescanMouseHide()
+pcall(hideCoreGuis)
 pcall(function()
 local topBarApp = game:GetService("CoreGui"):FindFirstChild("TopBarApp")
 if topBarApp and topBarApp:IsA("ScreenGui") and topBarApp.Enabled then
@@ -2753,10 +2796,12 @@ for _, gui in ipairs(playerGui:GetChildren()) do
 if not HideUtil.hiding then return end
 pcall(processAndHideGui, gui)
 end
-if HideUtil.hiding and hideModeActive == "full" then
+if HideUtil.hiding and (hideModeActive == "full" or hideModeActive == "mouse") then
+if hideModeActive == "full" then
 pcall(startWorldGuiHiding)
 pcall(sweepButtons, playerGui)
-if HideUtil.maxMode then pcall(hideCoreGuis) end
+end
+if HideUtil.maxMode or hideModeActive == "mouse" then pcall(hideCoreGuis) end
 end
 for b in pairs(CamUtil.manualBlocks) do
 if b.Parent then pcall(hideBlockNow, b) end
