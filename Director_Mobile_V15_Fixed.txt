@@ -3163,7 +3163,7 @@ roundButtonBuilder("CHASE", BLACK, 0.55, UDim2.fromScale(0.84, 0.3), true), true
 createElement("kill", "Kill", smallSize, 0.946, 0.545,
 roundButtonBuilder("Kill", Color3.fromRGB(222, 28, 28), 0, UDim2.fromScale(0.66, 0.46), false), true)
 -- Вторая версия кнопки («Eat» вместо «Kill») для дублирующего набора в той же вкладке
-local EAT_ICON_ASSET = "rbxthumb://type=Asset&id=120807590151308&w=420&h=420"
+local EAT_ICON_ASSET = "rbxthumb://type=Asset&id=101718789694495&w=420&h=420"
 local eatControlsBtn, eatEditBtn
 local function eatButtonBuilder()
 return function(frame, base)
