@@ -250,6 +250,7 @@ local function containsStrictDialogue(parent)
 return HideUtil.has(parent, 8)
 end
 local monsterKeywords = {
+"minnie",
 "cat", "npc", "pet", "intruder", "guest", "monster",
 "entity", "killer", "stalker", "demon", "beast", "locust", "chaser", "dummy",
 "mutant", "zombie", "neighbor", "figure", "unknown", "stranger", "guy",
@@ -501,7 +502,7 @@ CamUtil.fc = { model = model, focus = focus, facing = facing, t = now }
 return focus, facing
 end
 -- ===== Поиск монстров без Humanoid/рига =====
-CamUtil.strongKw = { "mouse", "mickey", "myriagone", "monster", "boss", "killer", "entity",
+CamUtil.strongKw = { "minnie", "mouse", "mickey", "myriagone", "monster", "boss", "killer", "entity",
 "creature", "anomaly", "enemy", "animatronic", "chaser", "goof" }
 function CamUtil.strongName(obj)
 local n = string.lower(obj.Name)
