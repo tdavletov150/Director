@@ -3142,6 +3142,7 @@ el.scale = math.clamp(value, MIN_BUTTON_SCALE, MAX_BUTTON_SCALE)
 el.uiScale.Scale = el.scale
 end
 -- Видимость кнопки: удалённые (до перезахода) скрыты
+local eatPresetActive = false
 local function applyElementVisibility(el)
 if el.name == "kill" then
 el.frame.Visible = (not el.deleted) and (not eatPresetActive)
@@ -3163,7 +3164,6 @@ createElement("kill", "Kill", smallSize, 0.946, 0.545,
 roundButtonBuilder("Kill", Color3.fromRGB(222, 28, 28), 0, UDim2.fromScale(0.66, 0.46), false), true)
 -- Вторая версия кнопки («Eat» вместо «Kill») для дублирующего набора в той же вкладке
 local EAT_ICON_ASSET = "rbxassetid://120807590151308"
-local eatPresetActive = false
 local eatControlsBtn, eatEditBtn
 local function eatButtonBuilder()
 return function(frame, base)
