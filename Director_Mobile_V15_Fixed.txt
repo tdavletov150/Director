@@ -607,11 +607,11 @@ CamUtil.fx = { saved = {}, lighting = nil, part = nil, light = nil, conn = nil, 
 CamUtil.lightProps = { "Ambient", "OutdoorAmbient", "Brightness", "FogStart", "FogEnd", "GlobalShadows",
 "ClockTime", "ExposureCompensation", "EnvironmentDiffuseScale", "EnvironmentSpecularScale" }
 CamUtil.brightLevels = {
--- "Мягкий хоррор": заметно светлее стандарта, без вспышек и пересвета неба
-[1] = { soft = true, amb = 95, bri = 1.1, exp = 0.0, cc = 0.02, atm = 0.85, lr = 26, lb = 0.35 },
-[2] = { amb = 135, bri = 1.3, exp = 0.05, cc = 0.03, atm = 0.65, lr = 0,  lb = 0 },
-[3] = { amb = 205, bri = 1.8, exp = 0.2, cc = 0.06, atm = 0.3, lr = 40, lb = 0.9 },
-[4] = { amb = 255, bri = 2.4, exp = 0.45, cc = 0.12, atm = 0.1, lr = 55, lb = 1.5 },
+-- "Мягкий хоррор": заметно светлее стандарта, без вспышек неба и без тяжёлого PointLight
+[1] = { soft = true, amb = 100, bri = 1.0, exp = 0.0, cc = 0.02, atm = 0.9, lr = 0, lb = 0 },
+[2] = { amb = 140, bri = 1.2, exp = 0.0, cc = 0.03, atm = 0.7, lr = 0, lb = 0 },
+[3] = { amb = 205, bri = 1.5, exp = 0.1, cc = 0.05, atm = 0.35, lr = 38, lb = 0.8 },
+[4] = { amb = 255, bri = 2.0, exp = 0.2, cc = 0.08, atm = 0.15, lr = 50, lb = 1.2 },
 }
 function CamUtil.fxSave(inst)
 local fx = CamUtil.fx
@@ -741,16 +741,28 @@ function CamUtil.brightStart(level)
 local fx = CamUtil.fx
 if not fx.lighting then CamUtil.brightSave() end
 fx.level = level
-CamUtil.brightApply(level, true)
+fx.busy = true
+pcall(CamUtil.brightApply, level, true)
+fx.busy = false
 if fx.conn then return end
-local acc = 0
--- каждый кадр возвращаем наши значения, даже если игра сама меняет свет
+local acc, lastPos = 0, nil
+-- Лёгкий режим для телефона: не дёргаем Lighting 60 раз/сек (убирает мигание и перегрев)
 fx.conn = RunService.Heartbeat:Connect(function(dt)
+if fx.level <= 0 then return end
 acc = acc + dt
-local scan = acc > 0.1
-if scan then acc = 0 end
-CamUtil.brightApply(fx.level, scan)
-if fx.part and fx.part.Parent then fx.part.CFrame = Camera.CFrame end
+if fx.part and fx.part.Parent then
+local cp = Camera.CFrame.Position
+if not lastPos or (cp - lastPos).Magnitude > 2.5 then
+lastPos = cp
+fx.part.CFrame = Camera.CFrame
+end
+end
+if acc >= 2.5 then
+acc = 0
+fx.busy = true
+pcall(CamUtil.brightApply, fx.level, true)
+fx.busy = false
+end
 end)
 end
 -- Список целей: сначала настоящие персонажи/монстры (с Humanoid), потом остальные;
@@ -2191,9 +2203,13 @@ if not ghostConns[d] then
 local conns = {}
 local function lockProp(prop)
 pcall(function()
+local busyLock = false
 local c = d:GetPropertyChangedSignal(prop):Connect(function()
+if busyLock then return end
 if fullUIHidden and HideUtil.hiding and CamUtil.ghost[d] and d.Parent and d[prop] ~= 1 then
+busyLock = true
 pcall(function() d[prop] = 1 end)
+busyLock = false
 end
 end)
 table.insert(conns, c)
@@ -2489,9 +2505,17 @@ if cx and mouseIsCompact(szX, szY, vpX, vpY) then
 -- Не трогаем центр (сердечки, полоску, ключи, а также надписи зажатия/открытия дверей по центру экрана)
 local inKeepBand = (cx >= 0.28 and cx <= 0.72 and (cy <= 0.22 or cy >= 0.72))
 local inCenterPrompt = (cx >= 0.28 and cx <= 0.72 and cy >= 0.25 and cy <= 0.75)
-local isTinyDot = szX <= 30 and szY <= 30 and (not d:IsA("TextLabel") or (d.Text or "") == "" or d.Text == "." or d.Text == "•" or d.Text == "+")
-if isTinyDot and cx >= 0.42 and cx <= 0.58 and cy >= 0.40 and cy <= 0.60 then
+local lowName = string.lower(d.Name or "")
+local isDotName = string.find(lowName, "crosshair", 1, true) or string.find(lowName, "reticle", 1, true)
+or string.find(lowName, "cursor", 1, true) or string.find(lowName, "centerdot", 1, true)
+or lowName == "dot"
+local isTinyDot = szX <= 45 and szY <= 45 and (isDotName or (not d:IsA("TextLabel"))
+or (d.Text or "") == "" or d.Text == "." or d.Text == "•" or d.Text == "+" or d.Text == "·" or d.Text == "o")
+if isTinyDot and cx >= 0.38 and cx <= 0.62 and cy >= 0.35 and cy <= 0.65 then
 mouseGhostSelf(d)
+for _, ch in ipairs(d:GetChildren()) do
+if ch:IsA("UIStroke") then mouseGhostSelf(ch) end
+end
 elseif not inKeepBand and not inCenterPrompt then
 mouseGhostSelf(d)
 end
@@ -2526,6 +2550,19 @@ if mouseIsPromptObj(d) and not mouseIsSideOverlay(d) then return end
 if mouseIsKeepCenter(d) then return end
 if mouseShouldGhost(d) then
 mouseGhostSelf(d)
+elseif d:IsA("GuiObject") then
+local cx, cy, szX, szY = mouseRect(d)
+if cx and szX <= 45 and szY <= 45 and cx >= 0.38 and cx <= 0.62 and cy >= 0.35 and cy <= 0.65 then
+local ln = string.lower(d.Name or "")
+if string.find(ln, "crosshair", 1, true) or string.find(ln, "reticle", 1, true)
+or string.find(ln, "cursor", 1, true) or ln == "dot"
+or (not d:IsA("TextLabel")) or (d.Text or "") == "" or d.Text == "." or d.Text == "•" or d.Text == "+" then
+mouseGhostSelf(d)
+for _, ch in ipairs(d:GetChildren()) do
+if ch:IsA("UIStroke") then mouseGhostSelf(ch) end
+end
+end
+end
 end
 end)
 end)
@@ -2618,7 +2655,7 @@ end
 end
 end
 task.spawn(function()
-while task.wait((HideUtil.maxMode or hideModeActive == "mouse") and 1 or 4) do
+while task.wait(HideUtil.maxMode and 1.5 or (hideModeActive == "mouse" and 3.5 or 4)) do
 if fullUIHidden then
 if hideModeActive == "smart" then
 pcall(rescanDialogue)
@@ -2680,8 +2717,14 @@ end)
 -- Каждый кадр (после скриптов игры) снова выключаем окна, которые игра включает обратно,
 -- и блоки, скрытые тапом
 local guiSvc = game:GetService("GuiService")
-RunService:BindToRenderStep("DirectorUIEnforce", Enum.RenderPriority.Last.Value + 10, function()
+local enforceAcc = 0
+RunService:BindToRenderStep("DirectorUIEnforce", Enum.RenderPriority.Last.Value + 10, function(dt)
 if not (fullUIHidden and HideUtil.hiding) then return end
+if hideModeActive == "mouse" then
+enforceAcc = enforceAcc + (dt or 0.016)
+if enforceAcc < 0.25 then return end
+enforceAcc = 0
+end
 if hideModeActive == "full" or hideModeActive == "mouse" then
 for gui in pairs(CamUtil.disabledGuis) do
 if gui.Parent and gui.Enabled then gui.Enabled = false end
