@@ -2207,6 +2207,24 @@ pcall(ghostAdd, d)
 for _, c in ipairs(d:GetDescendants()) do
 pcall(ghostAdd, c)
 end
+local vp = Camera.ViewportSize
+local par = d.Parent
+for _ = 1, 2 do
+if par and par:IsA("GuiObject") and vp.X > 0 and vp.Y > 0 then
+local sz = par.AbsoluteSize
+if sz.X > 0 and sz.Y > 0 and sz.X <= vp.X * 0.35 and sz.Y <= vp.Y * 0.45 then
+pcall(ghostAdd, par)
+for _, sib in ipairs(par:GetChildren()) do
+if sib:IsA("GuiObject") or sib:IsA("UIStroke") then
+pcall(ghostAdd, sib)
+end
+end
+end
+par = par.Parent
+else
+break
+end
+end
 end
 end
 end
@@ -2325,6 +2343,26 @@ keepFound = true
 elseif d:IsA("GuiObject") or d:IsA("UIStroke") then
 if mouseShouldGhost(d) then
 mouseGhostSelf(d)
+if d:IsA("TextButton") or d:IsA("ImageButton") then
+local vp = Camera.ViewportSize
+local par = d.Parent
+for _ = 1, 2 do
+if par and par:IsA("GuiObject") and vp.X > 0 and vp.Y > 0 then
+local sz = par.AbsoluteSize
+if sz.X > 0 and sz.Y > 0 and sz.X <= vp.X * 0.35 and sz.Y <= vp.Y * 0.45 then
+mouseGhostSelf(par)
+for _, sib in ipairs(par:GetChildren()) do
+if sib:IsA("GuiObject") or sib:IsA("UIStroke") then
+mouseGhostSelf(sib)
+end
+end
+end
+par = par.Parent
+else
+break
+end
+end
+end
 elseif d:IsA("GuiObject") then
 local cx, cy, szX, szY, vpX, vpY = mouseRect(d)
 if cx and mouseIsCompact(szX, szY, vpX, vpY) then
@@ -2532,6 +2570,7 @@ end
 -- прозрачные, но рабочие сенсорные кнопки: повторяем КАЖДЫЙ кадр, в самом конце кадра
 for obj, g in pairs(CamUtil.ghost) do
 if obj.Parent then
+pcall(function()
 if g.stroke then
 if obj.Transparency ~= 1 then obj.Transparency = 1 end
 else
@@ -2544,6 +2583,7 @@ end
 if g.scroll and obj.ScrollBarImageTransparency ~= 1 then obj.ScrollBarImageTransparency = 1 end
 if g.canvas and obj.GroupTransparency ~= 1 then obj.GroupTransparency = 1 end
 end
+end)
 else
 CamUtil.ghost[obj] = nil
 end
