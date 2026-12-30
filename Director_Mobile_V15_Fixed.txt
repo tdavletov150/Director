@@ -1557,13 +1557,13 @@ setBtn(autoCatchBtn, "⏳ Ждать спавна: ВЫКЛ", false)
 end
 -- Автоотключение фиксации у красной линии / спавна
 task.spawn(function()
-while task.wait(0.3) do
+local overlapParams = OverlapParams.new()
+overlapParams.FilterType = Enum.RaycastFilterType.Exclude
+while task.wait(0.5) do
 if camLockEnabled and LocalPlayer.Character then
 if tick() - lastLockTime < 1.0 then continue end
 local hrp = LocalPlayer.Character:FindFirstChild("HumanoidRootPart")
 if hrp then
-local overlapParams = OverlapParams.new()
-overlapParams.FilterType = Enum.RaycastFilterType.Exclude
 overlapParams.FilterDescendantsInstances = {LocalPlayer.Character}
 local parts = Workspace:GetPartBoundsInRadius(hrp.Position, 4, overlapParams)
 for _, part in ipairs(parts) do
@@ -2655,7 +2655,7 @@ end
 end
 end
 task.spawn(function()
-while task.wait(HideUtil.maxMode and 1.5 or (hideModeActive == "mouse" and 3.5 or 4)) do
+while task.wait(HideUtil.maxMode and 2.5 or (hideModeActive == "mouse" and 6.0 or 5)) do
 if fullUIHidden then
 if hideModeActive == "smart" then
 pcall(rescanDialogue)
@@ -2667,22 +2667,23 @@ end
 end
 end
 end)
--- Один общий цикл вместо сотен слушателей: раз в 0.3 с возвращает "скрытое" значение,
--- если игра его поменяла. Нагрузка минимальна (несколько сотен чтений свойств).
+-- Лёгкий страховочный цикл: раз в 1.5 с (без лишнего создания таблиц и с очисткой удалённых объектов)
 task.spawn(function()
-while task.wait(0.3) do
+while task.wait(1.5) do
 if fullUIHidden and HideUtil.hiding then
-local list, n = {}, 0
-for obj, t in pairs(savedTransparencies) do
-n = n + 1
-list[n] = obj
-end
 local base = savedTransparencies
-for i = 1, n do
+local i = 0
+for obj, t in pairs(base) do
 if not HideUtil.hiding then break end
-local obj = list[i]
-local t = base[obj]
-if t and obj.Parent then
+i = i + 1
+if not obj.Parent then
+base[obj] = nil
+if ghostConns[obj] then
+for _, c in ipairs(ghostConns[obj]) do pcall(function() c:Disconnect() end) end
+ghostConns[obj] = nil
+end
+CamUtil.ghost[obj] = nil
+elseif t then
 if t.kind == 1 then
 if obj.Transparency ~= 1 then obj.Transparency = 1 end
 else
@@ -2696,7 +2697,7 @@ if t.isScroll and obj.ScrollBarImageTransparency ~= 1 then obj.ScrollBarImageTra
 if t.isCanvas and obj.GroupTransparency ~= 1 then obj.GroupTransparency = 1 end
 end
 end
-if i % 300 == 0 then task.wait() end
+if i % 150 == 0 then task.wait() end
 end
 -- блоки, скрытые тапом: игра может включить их обратно - выключаем снова
 for b in pairs(CamUtil.manualBlocks) do
@@ -2722,7 +2723,7 @@ RunService:BindToRenderStep("DirectorUIEnforce", Enum.RenderPriority.Last.Value 
 if not (fullUIHidden and HideUtil.hiding) then return end
 if hideModeActive == "mouse" then
 enforceAcc = enforceAcc + (dt or 0.016)
-if enforceAcc < 0.25 then return end
+if enforceAcc < 0.5 then return end
 enforceAcc = 0
 end
 if hideModeActive == "full" or hideModeActive == "mouse" then
@@ -2755,6 +2756,10 @@ end
 end)
 else
 CamUtil.ghost[obj] = nil
+if ghostConns[obj] then
+for _, c in ipairs(ghostConns[obj]) do pcall(function() c:Disconnect() end) end
+ghostConns[obj] = nil
+end
 end
 end
 end
