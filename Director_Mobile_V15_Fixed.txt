@@ -1942,7 +1942,7 @@ end
 if not obj:IsA("GuiObject") then return end
 local t = savedTransparencies[obj]
 if not t then
-local isImg = obj:IsA("ImageLabel") or obj:IsA("ImageButton")
+local isImg = obj:IsA("ImageLabel") or obj:IsA("ImageButton") or obj:IsA("ViewportFrame")
 local isTxt = obj:IsA("TextLabel") or obj:IsA("TextButton")
 local isScroll = obj:IsA("ScrollingFrame")
 local isCanvas = obj:IsA("CanvasGroup")
@@ -2026,7 +2026,14 @@ local hiddenBillboards = {}
 local topbarHidden = false
 local fullKeptGuis = {}
 local fullProcessed = {}
+local ghostConns = {}
 local function cleanupGuiConnections()
+for _, conns in pairs(ghostConns) do
+for _, conn in ipairs(conns) do
+if conn then conn:Disconnect() end
+end
+end
+ghostConns = {}
 if guiChildAddedConn then guiChildAddedConn:Disconnect() guiChildAddedConn = nil end
 for _, conn in pairs(guiPropertyConns) do
 if conn then conn:Disconnect() end
@@ -2123,7 +2130,7 @@ if d:IsA("UIStroke") then
 g = { stroke = true }
 elseif d:IsA("GuiObject") then
 g = {
-img = d:IsA("ImageLabel") or d:IsA("ImageButton"),
+img = d:IsA("ImageLabel") or d:IsA("ImageButton") or d:IsA("ViewportFrame"),
 txt = d:IsA("TextLabel") or d:IsA("TextButton"),
 scroll = d:IsA("ScrollingFrame"),
 canvas = d:IsA("CanvasGroup"),
@@ -2133,6 +2140,32 @@ return
 end
 pcall(makeSingleObjectTransparent, d, true) -- запоминает исходные значения для возврата
 CamUtil.ghost[d] = g
+if not ghostConns[d] then
+local conns = {}
+local function lockProp(prop)
+pcall(function()
+local c = d:GetPropertyChangedSignal(prop):Connect(function()
+if fullUIHidden and HideUtil.hiding and CamUtil.ghost[d] and d.Parent and d[prop] ~= 1 then
+pcall(function() d[prop] = 1 end)
+end
+end)
+table.insert(conns, c)
+end)
+end
+if g.stroke then
+lockProp("Transparency")
+else
+lockProp("BackgroundTransparency")
+if g.img then lockProp("ImageTransparency") end
+if g.txt then
+lockProp("TextTransparency")
+lockProp("TextStrokeTransparency")
+end
+if g.scroll then lockProp("ScrollBarImageTransparency") end
+if g.canvas then lockProp("GroupTransparency") end
+end
+ghostConns[d] = conns
+end
 end
 local function ghostWatch(gui)
 for _, d in ipairs(gui:GetDescendants()) do
@@ -2554,7 +2587,7 @@ end)
 -- Каждый кадр (после скриптов игры) снова выключаем окна, которые игра включает обратно,
 -- и блоки, скрытые тапом
 local guiSvc = game:GetService("GuiService")
-RunService:BindToRenderStep("DirectorUIEnforce", 100000, function()
+RunService:BindToRenderStep("DirectorUIEnforce", Enum.RenderPriority.Last.Value + 10, function()
 if not (fullUIHidden and HideUtil.hiding) then return end
 if hideModeActive == "full" or hideModeActive == "mouse" then
 for gui in pairs(CamUtil.disabledGuis) do
