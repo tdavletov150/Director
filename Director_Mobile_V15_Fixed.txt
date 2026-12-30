@@ -337,7 +337,7 @@ function CamUtil.getBackAnchor(model, focus)
 if not model or not model:IsA("Model") then return nil end
 local now = os.clock()
 local c = CamUtil.backCache[model]
-if not c or not c.ref or not c.ref.Parent or now - c.t > 0.3 then
+if not c or not c.ref or not c.ref.Parent or now - c.t > 1.0 then
 c = c or {}
 c.t = now
 local body = CamUtil.getBodyPart(model)
@@ -347,7 +347,7 @@ CamUtil.backCache[model] = nil
 return nil
 end
 -- список деталей модели обновляем раз в 3 секунды, высоту считаем по готовому списку
-if not c.parts or now - (c.partsT or 0) > 3 then
+if not c.parts or now - (c.partsT or 0) > 10 then
 c.partsT = now
 c.parts = {}
 for _, d in ipairs(model:GetDescendants()) do
@@ -3143,7 +3143,13 @@ el.uiScale.Scale = el.scale
 end
 -- Видимость кнопки: удалённые (до перезахода) скрыты
 local function applyElementVisibility(el)
+if el.name == "kill" then
+el.frame.Visible = (not el.deleted) and (not eatPresetActive)
+elseif el.name == "eat" then
+el.frame.Visible = (not el.deleted) and eatPresetActive
+else
 el.frame.Visible = not el.deleted
+end
 end
 -- Размеры подстраиваются под экран (как на скриншоте игры)
 local unit = math.clamp(Camera.ViewportSize.Y, 200, 1200)
@@ -3155,6 +3161,57 @@ createElement("chase", "CHASE", smallSize, 0.838, 0.55,
 roundButtonBuilder("CHASE", BLACK, 0.55, UDim2.fromScale(0.84, 0.3), true), true)
 createElement("kill", "Kill", smallSize, 0.946, 0.545,
 roundButtonBuilder("Kill", Color3.fromRGB(222, 28, 28), 0, UDim2.fromScale(0.66, 0.46), false), true)
+-- Вторая версия кнопки («Eat» вместо «Kill») для дублирующего набора в той же вкладке
+local EAT_ICON_ASSET = "rbxassetid://120807590151308"
+local eatPresetActive = false
+local eatControlsBtn, eatEditBtn
+local function eatButtonBuilder()
+return function(frame, base)
+local btn = makeCircle(frame, UDim2.fromScale(1, 1), UDim2.fromScale(0.5, 0.5))
+btn.BackgroundColor3 = WHITE
+btn.BackgroundTransparency = 0
+local stroke = addStroke(btn, BLACK, 3)
+if EAT_ICON_ASSET ~= "" then
+local img = Instance.new("ImageLabel")
+img.Size = UDim2.fromScale(1, 1)
+img.Position = UDim2.fromScale(0.5, 0.5)
+img.AnchorPoint = Vector2.new(0.5, 0.5)
+img.BackgroundTransparency = 1
+img.Image = EAT_ICON_ASSET
+img.ScaleType = Enum.ScaleType.Fit
+Instance.new("UICorner", img).CornerRadius = UDim.new(1, 0)
+img.Parent = btn
+return { btn = btn, image = img, stroke = stroke }
+end
+-- Чёрно-белый стиль в духе иконки Eat (работает сразу без загрузки картинки в Roblox)
+local earL = makeCircle(btn, UDim2.fromScale(0.30, 0.30), UDim2.fromScale(0.24, 0.28))
+earL.BackgroundColor3 = BLACK; earL.BackgroundTransparency = 0
+local earR = makeCircle(btn, UDim2.fromScale(0.30, 0.30), UDim2.fromScale(0.76, 0.28))
+earR.BackgroundColor3 = BLACK; earR.BackgroundTransparency = 0
+local face = makeCircle(btn, UDim2.fromScale(0.54, 0.48), UDim2.fromScale(0.50, 0.40))
+face.BackgroundColor3 = WHITE; face.BackgroundTransparency = 0
+addStroke(face, BLACK, 2)
+local eyeL = makeCircle(face, UDim2.fromScale(0.22, 0.34), UDim2.fromScale(0.34, 0.38))
+eyeL.BackgroundColor3 = BLACK; eyeL.BackgroundTransparency = 0
+local eyeR = makeCircle(face, UDim2.fromScale(0.22, 0.34), UDim2.fromScale(0.66, 0.38))
+eyeR.BackgroundColor3 = BLACK; eyeR.BackgroundTransparency = 0
+local mouth = makeCircle(face, UDim2.fromScale(0.44, 0.26), UDim2.fromScale(0.50, 0.72))
+mouth.BackgroundColor3 = BLACK; mouth.BackgroundTransparency = 0
+local lbl = Instance.new("TextLabel")
+lbl.Size = UDim2.fromScale(0.72, 0.30)
+lbl.Position = UDim2.fromScale(0.5, 0.79)
+lbl.AnchorPoint = Vector2.new(0.5, 0.5)
+lbl.BackgroundTransparency = 1
+lbl.Text = "Eat"
+lbl.TextColor3 = BLACK
+lbl.TextScaled = true
+lbl.Font = Enum.Font.GothamBlack
+lbl.Parent = btn
+return { btn = btn, label = lbl, stroke = stroke }
+end
+end
+createElement("eat", "Eat", smallSize, 0.946, 0.545, eatButtonBuilder(), true)
+applyElementVisibility(elements["eat"])
 -- ---- Сохранение / загрузка расположения (только по кнопке «Сохранить») ----
 local layoutDirty = false
 local function collectLayout()
@@ -3298,7 +3355,7 @@ return b
 end
 refreshSelection = function()
 for name, el in pairs(elements) do
-el.selBox.Visible = editMode
+el.selBox.Visible = editMode and el.frame.Visible
 local isSel = (name == selectedName)
 el.selStroke.Color = isSel and Color3.fromRGB(255, 220, 0) or Color3.fromRGB(200, 200, 200)
 el.selStroke.Thickness = isSel and 3 or 1.5
@@ -3359,7 +3416,7 @@ local el = elements[selectedName]
 if not el then return end
 el.deleted = true
 applyElementVisibility(el)
-for _, name in ipairs({ "joystick", "dpad", "chase", "kill" }) do
+for _, name in ipairs({ "joystick", "dpad", "chase", "kill", "eat" }) do
 local other = elements[name]
 if other and other.frame.Visible then
 selectedName = name
@@ -3425,10 +3482,22 @@ dragState = nil
 end
 end)
 -- ---- Включение / настройка ----
-local function setControlsEnabled(on)
+local function refreshPresetButtons()
+if controlsBtn then
+local kOn = controlsEnabled and not eatPresetActive
+setBtn(controlsBtn, kOn and "🎮 Управление: ВКЛ" or "🎮 Управление: ВЫКЛ", kOn)
+end
+if eatControlsBtn then
+local eOn = controlsEnabled and eatPresetActive
+setBtn(eatControlsBtn, eOn and "🍽 Eat-набор: ВКЛ" or "🍽 Eat-набор: ВЫКЛ", eOn)
+end
+for _, el in pairs(elements) do applyElementVisibility(el) end
+end
+local function setControlsEnabled(on, useEat)
+if useEat ~= nil then eatPresetActive = useEat end
 controlsEnabled = on
 ControlsRoot.Visible = on
-setBtn(controlsBtn, on and "🎮 Управление: ВКЛ" or "🎮 Управление: ВЫКЛ", on)
+refreshPresetButtons()
 if not on and editMode then
 setEditMode(false)
 end
@@ -3445,6 +3514,7 @@ el.frame.Active = on or el.pressable -- в режиме настройки кн�
 end
 refreshSelection()
 setBtn(editBtn, on and "✅ Готово" or "✏️ Настроить", on)
+if eatEditBtn then setBtn(eatEditBtn, on and "✅ Готово" or "✏️ Настроить", on) end
 updateStatus()
 end
 local function makeRowButton(parent, name, text, size, position, callback)
@@ -3471,9 +3541,30 @@ controlsRow.Size = UDim2.new(1, 0, 0, 28)
 controlsRow.BackgroundTransparency = 1
 controlsRow.LayoutOrder = nextOrder()
 controlsRow.Parent = Container2
+local eatControlsRow = Instance.new("Frame")
+eatControlsRow.Name = "EatControlsRow"
+eatControlsRow.Size = UDim2.new(1, 0, 0, 28)
+eatControlsRow.BackgroundTransparency = 1
+eatControlsRow.LayoutOrder = controlsRow.LayoutOrder + 1
+eatControlsRow.Parent = Container2
+eatControlsBtn = makeRowButton(eatControlsRow, "EatControlsBtn", "🍽 Eat-набор: ВЫКЛ",
+UDim2.new(0.62, -2, 1, 0), UDim2.new(0, 0, 0, 0), function()
+if controlsEnabled and eatPresetActive then
+setControlsEnabled(false, true)
+else
+setControlsEnabled(true, true)
+end
+end)
+eatEditBtn = makeRowButton(eatControlsRow, "EatEditBtn", "✏️ Настроить",
+UDim2.new(0.38, -2, 1, 0), UDim2.new(0.62, 2, 0, 0), function()
+if not (controlsEnabled and eatPresetActive) then
+setControlsEnabled(true, true)
+end
+setEditMode(not editMode)
+end)
 controlsBtn = makeRowButton(controlsRow, "ControlsBtn", "🎮 Управление: ВЫКЛ",
 UDim2.new(0.62, -2, 1, 0), UDim2.new(0, 0, 0, 0), function()
-setControlsEnabled(not controlsEnabled)
+if controlsEnabled and not eatPresetActive then setControlsEnabled(false, false) else setControlsEnabled(true, false) end
 end)
 editBtn = makeRowButton(controlsRow, "EditControlsBtn", "✏️ Настроить",
 UDim2.new(0.38, -2, 1, 0), UDim2.new(0.62, 2, 0, 0), function()
@@ -4103,7 +4194,7 @@ camZoomX = camZoomX + (camZoomXTarget - camZoomX) * (1 - math.exp(-dt * ZOOM_SMO
 -- В режиме "камера на груди" голова определяется по имени и высоте над грудью.
 -- Применяется при смене режима и несколько раз в секунду (а не каждый кадр)
 visTimer = visTimer + dt
-if firstPersonMode ~= lastHideHead or visTimer > 0.15 then
+if firstPersonMode ~= lastHideHead or visTimer > 0.5 then
 visTimer = 0
 lastHideHead = firstPersonMode
 local chest = nil
@@ -4339,11 +4430,13 @@ local rayChar = LocalPlayer.Character
 if CamUtil.rayTarget ~= spectateTarget or CamUtil.rayChar ~= rayChar then
 CamUtil.rayTarget, CamUtil.rayChar = spectateTarget, rayChar
 camRayParams.FilterDescendantsInstances = { spectateTarget, rayChar }
+camRayParams.IgnoreWater = true
+pcall(function() camRayParams.RespectCanCollide = true end)
 CamUtil.rayTime = 0
 end
 CamUtil.rayTime = (CamUtil.rayTime or 0) - dt
 if CamUtil.rayTime <= 0 or not CamUtil.rayAllowed or CamUtil.rayDist ~= distance then
-CamUtil.rayTime = 0.05
+CamUtil.rayTime = 0.12
 CamUtil.rayDist = distance
 local hit = Workspace:Raycast(anchor, camPos - anchor, camRayParams)
 local a = distance
@@ -4495,13 +4588,16 @@ end
 -- Меняется только LocalTransparencyModifier (реальная Transparency не трогается).
 do
 local selfParts, selfPartsChar, selfPartsTime = {}, nil, 0
-local rotationTime = 0
-RunService:BindToRenderStep("DirectorSelfVisible", Enum.RenderPriority.Last.Value, function()
+local rotationTime, selfVisTime = 0, 0
+RunService:BindToRenderStep("DirectorSelfVisible", Enum.RenderPriority.Last.Value, function(dt)
 if not isSpectating then return end
+selfVisTime = selfVisTime + (dt or 0.016)
+if selfVisTime < 0.15 then return end
+selfVisTime = 0
 local char = LocalPlayer.Character
 if not char then return end
 local now = os.clock()
-if char ~= selfPartsChar or now - selfPartsTime > 2 then
+if char ~= selfPartsChar or now - selfPartsTime > 4 then
 selfPartsChar = char
 selfPartsTime = now
 selfParts = {}
@@ -4511,12 +4607,11 @@ end
 end
 for i = 1, #selfParts do
 local part = selfParts[i]
-if part.LocalTransparencyModifier ~= 0 then
+if part.Parent and part.LocalTransparencyModifier ~= 0 then
 part.LocalTransparencyModifier = 0
 end
 end
--- настройки поворота персонажа проверяем 2 раза в секунду, а не каждый кадр
-if now - rotationTime > 0.5 then
+if now - rotationTime > 1.0 then
 rotationTime = now
 forceMovementRotation()
 end
