@@ -744,9 +744,26 @@ end
 -- Список целей: сначала настоящие персонажи/монстры (с Humanoid), потом остальные;
 -- внутри группы - ближайшие к вам. Предметы с анимацией попадают в конец списка.
 local function collectTargets()
+local propKw = { "door", "key", "lamp", "light", "chair", "table", "box", "chest",
+"item", "tool", "pickup", "button", "gate", "fence", "sign", "poster", "book",
+"frame", "prop", "barrel", "crate", "tree", "bush", "rock", "wall", "floor",
+"shelf", "cabinet", "bed", "desk", "bench", "lever", "switch", "note", "paper" }
+local function isLikelyProp(obj)
+if CamUtil.strongName(obj) then return false end
+local low = string.lower(obj.Name or "")
+for _, kw in ipairs(propKw) do
+if string.find(low, kw, 1, true) then return true end
+end
+if not obj:FindFirstChildOfClass("Humanoid") then
+local okE, ext = pcall(function() return obj:GetExtentsSize() end)
+if okE and ext.Y < 2.2 then return true end
+end
+return false
+end
 local function priority(obj)
-if not Players:GetPlayerFromCharacter(obj) and obj:FindFirstChildOfClass("Humanoid") then return 1 end
-if CamUtil.strongName(obj) and not Players:GetPlayerFromCharacter(obj) then return 1.5 end
+local isPlr = Players:GetPlayerFromCharacter(obj) ~= nil
+if CamUtil.strongName(obj) and not isPlr then return 0.5 end
+if not isPlr and obj:FindFirstChildOfClass("Humanoid") and not isLikelyProp(obj) then return 1 end
 local hasBody = obj:FindFirstChild("Head") or obj:FindFirstChild("head")
 or obj:FindFirstChild("UpperTorso") or obj:FindFirstChild("Torso")
 or obj:FindFirstChild("HumanoidRootPart")
@@ -755,8 +772,9 @@ local nameMatch = false
 for _, kw in ipairs(monsterKeywords) do
 if string.find(nameLow, kw) then nameMatch = true break end
 end
-if nameMatch and hasBody then return 2 end
-if Players:GetPlayerFromCharacter(obj) then return 3 end
+if nameMatch and hasBody then return 1.5 end
+if isPlr then return 3 end
+if isLikelyProp(obj) then return 9 end
 if hasBody then return 4 end
 if obj:FindFirstChildOfClass("AnimationController") or hasRig(obj) then return 5 end
 return 6
@@ -775,7 +793,7 @@ and obj:FindFirstChildWhichIsA("BasePart", true) then
 -- модель с "монстровым" названием без Humanoid/рига
 set[obj] = true
 table.insert(found, obj)
-info[obj] = { p = 1.5, d = math.huge }
+info[obj] = { p = 0.5, d = math.huge }
 end
 end
 -- Универсальный поиск: кастомные монстры без Humanoid/рига находятся по ДВИЖЕНИЮ
@@ -1615,16 +1633,29 @@ local pickMode = false
 local pickBtn
 -- Персонаж/монстр для детали: ближайшая модель с Humanoid/AnimationController,
 -- иначе ближайшая модель с анимационным ригом. Вторым значением - ближайшая модель вообще.
+local function isTinyProp(model)
+if not model or not model:IsA("Model") then return false end
+if CamUtil.strongName(model) then return false end
+local okE, ext = pcall(function() return model:GetExtentsSize() end)
+return okE and ext.Y < 2.2
+end
 local function modelFromPart(part)
 local innermost, weakRig = nil, nil
 local node = part
 while node and node ~= Workspace do
 if node:IsA("Model") then
 if not innermost then innermost = node end
-if node:FindFirstChildOfClass("Humanoid") or node:FindFirstChildOfClass("AnimationController") then
+if CamUtil.strongName(node) and CamUtil.isNotMine(node) then
 return node, innermost
 end
-if not weakRig and hasRig(node) then weakRig = node end
+if node:FindFirstChildOfClass("Humanoid") or node:FindFirstChildOfClass("AnimationController") then
+if not isTinyProp(node) then
+return node, innermost
+elseif not weakRig then
+weakRig = node
+end
+end
+if not weakRig and hasRig(node) and not isTinyProp(node) then weakRig = node end
 end
 node = node.Parent
 end
@@ -1646,7 +1677,7 @@ end
 -- Луч: проходим сквозь невидимые и некликабельные детали, пока не встретим персонажа
 local function rayPick(origin, direction, ignore)
 local firstHit = nil
-for _ = 1, 8 do
+for _ = 1, 12 do
 local params = RaycastParams.new()
 params.FilterType = Enum.RaycastFilterType.Exclude
 params.FilterDescendantsInstances = ignore
@@ -1656,8 +1687,8 @@ if not result or not result.Instance then break end
 local part = result.Instance
 firstHit = firstHit or part
 local rigModel = modelFromPart(part)
-if rigModel then return rigModel, firstHit end
-if part.Transparency >= 0.5 or not part.CanCollide then
+if rigModel and not isTinyProp(rigModel) then return rigModel, firstHit end
+if part.Transparency >= 0.5 or not part.CanCollide or part.Size.Magnitude < 18 then
 table.insert(ignore, part)
 else
 break
@@ -1684,7 +1715,8 @@ end
 -- 2) экранный поиск: детали персонажей рядом с пальцем (работает и для деталей без CanQuery)
 local viewport = Camera.ViewportSize
 local focalPx = viewport.Y / (2 * math.tan(math.rad(Camera.FieldOfView) / 2))
-local bestRig, bestRigDepth = nil, math.huge
+local bestStrong, bestStrongDist = nil, math.huge
+local bestRig, bestRigDist = nil, math.huge
 local bestPart, bestPartDist = nil, math.huge
 for _, d in ipairs(Workspace:GetDescendants()) do
 if d:IsA("BasePart") and not d:IsA("Terrain")
@@ -1699,11 +1731,13 @@ local dist = math.min(
 (center - pos).Magnitude,
 (center - Vector2.new(0, inset.Y) - pos).Magnitude
 )
-if dist <= radiusPx + 30 then
+if dist <= radiusPx + 36 then
 local rigModel = modelFromPart(d)
-if rigModel then
-if sp.Z < bestRigDepth then bestRig, bestRigDepth = rigModel, sp.Z end
-elseif d.Transparency < 0.9 and radius3 < 12 and dist < bestPartDist then
+if rigModel and CamUtil.strongName(rigModel) and CamUtil.isNotMine(rigModel) then
+if dist < bestStrongDist then bestStrong, bestStrongDist = rigModel, dist end
+elseif rigModel and not isTinyProp(rigModel) then
+if dist < bestRigDist then bestRig, bestRigDist = rigModel, dist end
+elseif d.Transparency < 0.9 and radius3 >= 1.5 and radius3 < 12 and dist < bestPartDist then
 bestPart, bestPartDist = d, dist
 end
 end
@@ -1711,8 +1745,9 @@ end
 end
 end
 end
+if bestStrong then return bestStrong, "экран (монстр)" end
 if bestRig then return bestRig, "экран" end
--- 3) последний шанс: ближайшая небольшая видимая деталь
+-- 3) последний шанс: ближайшая заметная видимая деталь (игнорируем мелкие предметы)
 if bestPart then
 local _, innerModel = modelFromPart(bestPart)
 return innerModel or bestPart, "деталь"
@@ -2353,6 +2388,38 @@ if d:IsA("TextButton") or d:IsA("ImageButton") then return true end
 if mouseIsSideOverlay(d) then return true end
 return false
 end
+local function mouseIsPromptName(nameStr)
+local low = string.lower(nameStr or "")
+if low == "" then return false end
+-- Никогда не считаем подсказками боковые игровые кнопки
+if string.find(low, "crouch", 1, true) or string.find(low, "light", 1, true)
+or string.find(low, "flash", 1, true) or string.find(low, "radar", 1, true)
+or string.find(low, "vision", 1, true) or string.find(low, "sprint", 1, true) then
+return false
+end
+for _, kw in ipairs({ "prompt", "proximity", "interact", "actiontext", "objecttext",
+"holdbar", "progresscircle", "door", "unlock", "subtitle", "caption", "dialog",
+"tooltip", "hint", "tutorial", "pickup" }) do
+if string.find(low, kw, 1, true) then return true end
+end
+return false
+end
+local function mouseIsPromptGui(gui)
+if not gui or not gui:IsA("ScreenGui") then return false end
+local low = string.lower(gui.Name or "")
+if low == "proximityprompts" then return true end
+return mouseIsPromptName(low)
+end
+local function mouseIsPromptObj(inst)
+if not inst then return false end
+local cur = inst
+for _ = 1, 6 do
+if not cur or cur:IsA("ScreenGui") or cur:IsA("PlayerGui") then break end
+if mouseIsPromptName(cur.Name) then return true end
+cur = cur.Parent
+end
+return false
+end
 local function mouseGhostSelf(obj)
 if obj:IsA("GuiObject") or obj:IsA("UIStroke") then
 pcall(ghostAdd, obj)
@@ -2368,10 +2435,17 @@ if nameLow == "touchgui" or string.find(nameLow, "touch", 1, true) then
 ghostWatch(gui)
 return
 end
+-- Не трогаем системные и игровые подсказки (ProximityPrompts, открытие дверей с зажатием и т.д.)
+if mouseIsPromptGui(gui) then
+fullKeptGuis[gui] = true
+return
+end
 -- Плоский проход по ВСЕМ потомкам (ловит элементы даже внутри Folder / CanvasGroup / любых обёрток)
 local keepFound = false
 for _, d in ipairs(gui:GetDescendants()) do
-if d:IsA("GuiObject") and mouseIsKeepCenter(d) then
+if mouseIsPromptObj(d) and not mouseIsSideOverlay(d) then
+keepFound = true
+elseif d:IsA("GuiObject") and mouseIsKeepCenter(d) then
 keepFound = true
 elseif d:IsA("GuiObject") or d:IsA("UIStroke") then
 if mouseShouldGhost(d) then
@@ -2385,7 +2459,8 @@ local sz = par.AbsoluteSize
 if sz.X > 0 and sz.Y > 0 and sz.X <= vp.X * 0.35 and sz.Y <= vp.Y * 0.45 then
 mouseGhostSelf(par)
 for _, sib in ipairs(par:GetChildren()) do
-if sib:IsA("GuiObject") or sib:IsA("UIStroke") then
+if (sib:IsA("GuiObject") or sib:IsA("UIStroke"))
+and not (mouseIsPromptObj(sib) and not mouseIsSideOverlay(sib)) then
 mouseGhostSelf(sib)
 end
 end
@@ -2399,8 +2474,10 @@ end
 elseif d:IsA("GuiObject") then
 local cx, cy, szX, szY, vpX, vpY = mouseRect(d)
 if cx and mouseIsCompact(szX, szY, vpX, vpY) then
--- Таймер в правом нижнем углу, надписи инструментов и прочий мелкий мусор вне центра
-if not (cx >= 0.28 and cx <= 0.72 and (cy <= 0.22 or cy >= 0.72)) then
+-- Не трогаем центр (сердечки, полоску, ключи, а также надписи зажатия/открытия дверей по центру экрана)
+local inKeepBand = (cx >= 0.28 and cx <= 0.72 and (cy <= 0.22 or cy >= 0.72))
+local inCenterPrompt = (cx >= 0.28 and cx <= 0.72 and cy >= 0.25 and cy <= 0.75)
+if not inKeepBand and not inCenterPrompt then
 mouseGhostSelf(d)
 end
 end
@@ -2430,6 +2507,7 @@ if not (d:IsA("GuiObject") or d:IsA("UIStroke")) then return end
 task.defer(function()
 if not d.Parent then return end
 if d:IsDescendantOf(ScreenGui) or d:IsDescendantOf(OverlayGui) then return end
+if mouseIsPromptObj(d) and not mouseIsSideOverlay(d) then return end
 if mouseIsKeepCenter(d) then return end
 if mouseShouldGhost(d) then
 mouseGhostSelf(d)
