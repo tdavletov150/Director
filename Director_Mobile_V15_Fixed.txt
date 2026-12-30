@@ -1945,13 +1945,15 @@ if not t then
 local isImg = obj:IsA("ImageLabel") or obj:IsA("ImageButton")
 local isTxt = obj:IsA("TextLabel") or obj:IsA("TextButton")
 local isScroll = obj:IsA("ScrollingFrame")
+local isCanvas = obj:IsA("CanvasGroup")
 t = {
-kind = 2, isImg = isImg, isTxt = isTxt, isScroll = isScroll,
+kind = 2, isImg = isImg, isTxt = isTxt, isScroll = isScroll, isCanvas = isCanvas,
 Bg = obj.BackgroundTransparency,
 Img = isImg and obj.ImageTransparency or nil,
 Txt = isTxt and obj.TextTransparency or nil,
 TxtStroke = isTxt and obj.TextStrokeTransparency or nil,
 Scroll = isScroll and obj.ScrollBarImageTransparency or nil,
+Group = isCanvas and obj.GroupTransparency or nil,
 }
 savedTransparencies[obj] = t
 end
@@ -1962,6 +1964,7 @@ obj.TextTransparency = 1
 obj.TextStrokeTransparency = 1
 end
 if t.isScroll then obj.ScrollBarImageTransparency = 1 end
+if t.isCanvas then obj.GroupTransparency = 1 end
 end
 local function isActionButton(obj)
 return bit32.band(HideUtil.nodeFlags(obj), 2) ~= 0
@@ -2101,7 +2104,11 @@ hideExceptStrictDialogue(child)
 else
 if savedGuiStates[child] == nil then savedGuiStates[child] = child.Visible end
 pcall(function() child.Visible = false end)
+CamUtil.forceHidden[child] = true
 end
+elseif child:IsA("UIStroke") then
+pcall(makeSingleObjectTransparent, child, true)
+CamUtil.ghost[child] = { stroke = true }
 end
 end
 end
@@ -2119,6 +2126,7 @@ g = {
 img = d:IsA("ImageLabel") or d:IsA("ImageButton"),
 txt = d:IsA("TextLabel") or d:IsA("TextButton"),
 scroll = d:IsA("ScrollingFrame"),
+canvas = d:IsA("CanvasGroup"),
 }
 else
 return
@@ -2145,11 +2153,13 @@ if nameLow == "touchgui" or string.find(nameLow, "touch", 1, true) then
 ghostWatch(gui)
 return
 end
+if not HideUtil.maxMode then
 if isStrictDialogueName(gui) then return end
 if containsStrictDialogue(gui) then
 fullKeptGuis[gui] = true
 hideExceptStrictDialogue(gui)
 return
+end
 end
 if savedGuiStates[gui] == nil then savedGuiStates[gui] = gui.Enabled end
 pcall(function() gui.Enabled = false end)
@@ -2157,7 +2167,7 @@ CamUtil.disabledGuis[gui] = true
 if not guiPropertyConns[gui] then
 guiPropertyConns[gui] = gui:GetPropertyChangedSignal("Enabled"):Connect(function()
 if fullUIHidden and hideModeActive == "full" and gui.Enabled
-and bit32.band(HideUtil.freshFlags(gui), 8) == 0 then
+and (HideUtil.maxMode or bit32.band(HideUtil.freshFlags(gui), 8) == 0) then
 pcall(function() gui.Enabled = false end)
 end
 end)
@@ -2192,10 +2202,10 @@ if not HideUtil.hiding then return end
 end
 if (d:IsA("TextButton") or d:IsA("ImageButton"))
 and not d:IsDescendantOf(ScreenGui) and not d:IsDescendantOf(OverlayGui)
-and bit32.band(HideUtil.nameFlags(d), 8) == 0 then
-pcall(makeSingleObjectTransparent, d)
+and (HideUtil.maxMode or bit32.band(HideUtil.nameFlags(d), 8) == 0) then
+pcall(ghostAdd, d)
 for _, c in ipairs(d:GetDescendants()) do
-pcall(makeSingleObjectTransparent, c)
+pcall(ghostAdd, c)
 end
 end
 end
@@ -2302,7 +2312,7 @@ end
 end
 end
 task.spawn(function()
-while task.wait(4) do
+while task.wait(HideUtil.maxMode and 1 or 4) do
 if fullUIHidden then
 if hideModeActive == "smart" then
 pcall(rescanDialogue)
@@ -2338,6 +2348,7 @@ if obj.TextTransparency ~= 1 then obj.TextTransparency = 1 end
 if obj.TextStrokeTransparency ~= 1 then obj.TextStrokeTransparency = 1 end
 end
 if t.isScroll and obj.ScrollBarImageTransparency ~= 1 then obj.ScrollBarImageTransparency = 1 end
+if t.isCanvas and obj.GroupTransparency ~= 1 then obj.GroupTransparency = 1 end
 end
 end
 if i % 300 == 0 then task.wait() end
@@ -2367,6 +2378,13 @@ if hideModeActive == "full" then
 for gui in pairs(CamUtil.disabledGuis) do
 if gui.Parent and gui.Enabled then gui.Enabled = false end
 end
+for obj in pairs(CamUtil.forceHidden) do
+if obj.Parent then
+if obj.Visible then obj.Visible = false end
+else
+CamUtil.forceHidden[obj] = nil
+end
+end
 -- прозрачные, но рабочие сенсорные кнопки: повторяем КАЖДЫЙ кадр, в самом конце кадра
 for obj, g in pairs(CamUtil.ghost) do
 if obj.Parent then
@@ -2380,6 +2398,7 @@ if obj.TextTransparency ~= 1 then obj.TextTransparency = 1 end
 if obj.TextStrokeTransparency ~= 1 then obj.TextStrokeTransparency = 1 end
 end
 if g.scroll and obj.ScrollBarImageTransparency ~= 1 then obj.ScrollBarImageTransparency = 1 end
+if g.canvas and obj.GroupTransparency ~= 1 then obj.GroupTransparency = 1 end
 end
 else
 CamUtil.ghost[obj] = nil
@@ -2404,6 +2423,7 @@ if t.Txt then obj.TextTransparency = t.Txt end
 if t.TxtStroke then obj.TextStrokeTransparency = t.TxtStroke end
 end
 if t.Scroll and t.isScroll then obj.ScrollBarImageTransparency = t.Scroll end
+if t.Group and t.isCanvas then obj.GroupTransparency = t.Group end
 end
 local function restoreOneState(obj, state)
 if obj:IsA("ScreenGui") or obj:IsA("BillboardGui") then
@@ -2475,12 +2495,14 @@ local playerGui = LocalPlayer:WaitForChild("PlayerGui")
 if not visible then
 HideUtil.hiding = true
 HideUtil.newPass()
-pcall(function()
-StarterGui:SetCoreGuiEnabled(Enum.CoreGuiType.All, false)
-StarterGui:SetCoreGuiEnabled(Enum.CoreGuiType.Chat, true)
-end)
 cleanupGuiConnections()
 hideModeActive = resolveHideMode()
+pcall(function()
+StarterGui:SetCoreGuiEnabled(Enum.CoreGuiType.All, false)
+if not HideUtil.maxMode then
+StarterGui:SetCoreGuiEnabled(Enum.CoreGuiType.Chat, true)
+end
+end)
 if hideModeActive == "full" then
 -- верхняя панель Roblox (меню, чат, гарнитура)
 pcall(function() StarterGui:SetCore("TopbarEnabled", false) end)
@@ -2496,13 +2518,18 @@ end
 -- новые элементы (игра пересоздаёт кнопки) сразу становятся прозрачными
 if hideModeActive == "full" then
 guiPropertyConns["descAdded"] = playerGui.DescendantAdded:Connect(function(d)
-if not (fullUIHidden and HideUtil.hiding) or not d:IsA("GuiObject") then return end
+if not (fullUIHidden and HideUtil.hiding) then return end
+if not (d:IsA("GuiObject") or d:IsA("UIStroke")) then return end
 task.defer(function()
 if not d.Parent then return end
 if d:IsDescendantOf(ScreenGui) or d:IsDescendantOf(OverlayGui) then return end
 local sg = d:FindFirstAncestorOfClass("ScreenGui")
-if sg and fullKeptGuis[sg] then return end
+if sg and fullKeptGuis[sg] and not HideUtil.maxMode then return end
+if HideUtil.maxMode then
+pcall(ghostAdd, d)
+else
 pcall(makeSingleObjectTransparent, d)
+end
 end)
 end)
 end
