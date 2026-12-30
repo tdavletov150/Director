@@ -2245,7 +2245,212 @@ end
 end
 end
 end
+-- ===== Режим Mouse (PODUNK LANDING / MOUSE [CHAPTERS 1 & 2]): =====
+-- Кнопки справа (CROUCH, RUN, LIGHT и др.) и джойстик остаются РАБОЧИМИ, но полностью прозрачными каждый кадр.
+-- 3 сердечка, нижняя полоска и ключи сверху остаются нетронутыми и видимыми.
+local function isMouseGame()
+if not gameNameDetected then return false end
+local name = string.lower(GameLabel.Text or "")
+return string.find(name, "podunk", 1, true) ~= nil
+or string.find(name, "mouse", 1, true) ~= nil
+end
+local mouseActionKw = { "crouch", "run", "sprint", "light", "flash", "jump", "interact", "use",
+"slide", "climb", "hide", "action", "joystick", "thumbstick", "touch", "dpad" }
+local mouseKeepKw = { "heart", "health", "life", "lives", "hp", "key",
+"bar", "stamina", "battery", "charge", "energy", "progress", "fill", "meter", "power" }
+local function hasKeyword(str, list)
+if type(str) ~= "string" or str == "" then return false end
+local low = string.lower(str)
+for _, kw in ipairs(list) do
+if string.find(low, kw, 1, true) then return true end
+end
+return false
+end
+local function mouseIsActionObj(inst)
+if hasKeyword(inst.Name, mouseActionKw) then return true end
+if inst:IsA("TextButton") or inst:IsA("TextLabel") then
+if hasKeyword(inst.Text, mouseActionKw) then return true end
+end
+if inst:IsA("TextButton") or inst:IsA("ImageButton") then
+local vp = Camera.ViewportSize
+if vp.X > 0 and vp.Y > 0 then
+local pos, sz = inst.AbsolutePosition, inst.AbsoluteSize
+local cx = (pos.X + sz.X * 0.5) / vp.X
+local cy = (pos.Y + sz.Y * 0.5) / vp.Y
+-- Кнопки действий справа (CROUCH / RUN / LIGHT и т.п.) и зона джойстика слева снизу
+if sz.X >= 28 and sz.Y >= 28 and sz.X <= vp.X * 0.35 and sz.Y <= vp.Y * 0.35 then
+if cx >= 0.65 and cy >= 0.25 then return true end
+if cx <= 0.35 and cy >= 0.50 then return true end
+end
+end
+end
+return false
+end
+local function mouseIsKeepObj(inst)
+if not inst:IsA("GuiObject") then return false end
+if inst:IsA("TextButton") or inst:IsA("ImageButton") then return false end
+if mouseIsActionObj(inst) then return false end
+if hasKeyword(inst.Name, mouseKeepKw) then return true end
+local vp = Camera.ViewportSize
+if vp.X > 0 and vp.Y > 0 then
+local pos, sz = inst.AbsolutePosition, inst.AbsoluteSize
+if sz.X > 0 and sz.Y > 0 then
+local cx = (pos.X + sz.X * 0.5) / vp.X
+local cy = (pos.Y + sz.Y * 0.5) / vp.Y
+-- Нижняя белая полоска (широкая и тонкая по центру снизу)
+if sz.X >= vp.X * 0.10 and sz.Y <= 30 and cx >= 0.20 and cx <= 0.80 and cy >= 0.78 then
+return true
+end
+-- 3 сердечка по центру снизу (над полоской)
+if sz.X <= vp.X * 0.28 and sz.Y <= vp.Y * 0.16 and cx >= 0.33 and cx <= 0.67 and cy >= 0.72 and cy <= 0.96 then
+if inst:IsA("ImageLabel") or (inst.Name ~= "Frame" and not hasKeyword(inst.Name, { "slot", "tool", "hotbar", "backpack", "flashlight", "timer" })) then
+return true
+end
+end
+-- Ключи сверху по центру
+if sz.X <= vp.X * 0.30 and sz.Y <= vp.Y * 0.18 and cx >= 0.30 and cx <= 0.70 and cy <= 0.22 then
+return true
+end
+end
+end
+return false
+end
+-- За один проход считаем флаги поддерева (bit 1 = keep, bit 2 = action)
+local function mouseFlags(inst, memo)
+local m = memo[inst]
+if m ~= nil then return m end
+local f = 0
+if mouseIsKeepObj(inst) then f = bit32.bor(f, 1) end
+if mouseIsActionObj(inst) then f = bit32.bor(f, 2) end
+for _, c in ipairs(inst:GetChildren()) do
+f = bit32.bor(f, mouseFlags(c, memo))
+end
+memo[inst] = f
+return f
+end
+local function mouseGhostSelf(obj)
+if obj:IsA("GuiObject") or obj:IsA("UIStroke") then
+pcall(ghostAdd, obj)
+end
+end
+local function mouseGhostTree(obj)
+mouseGhostSelf(obj)
+for _, d in ipairs(obj:GetDescendants()) do
+mouseGhostSelf(d)
+end
+end
+local function mouseHideWrapper(btn)
+local p = btn.Parent
+if not p or not p:IsA("GuiObject") then return end
+local vp = Camera.ViewportSize
+local sz = p.AbsoluteSize
+if vp.X > 0 and sz.X > 0 and sz.Y > 0 and sz.X <= vp.X * 0.28 and sz.Y <= vp.Y * 0.35 then
+mouseGhostSelf(p)
+for _, c in ipairs(p:GetChildren()) do
+if c:IsA("UIStroke") or c:IsA("UIGradient") then
+mouseGhostSelf(c)
+end
+end
+end
+end
+local function mouseWalk(parent, memo)
+for _, child in ipairs(parent:GetChildren()) do
+if child:IsA("GuiObject") then
+local f = mouseFlags(child, memo)
+local hasKeep = bit32.band(f, 1) ~= 0
+local hasAct = bit32.band(f, 2) ~= 0
+if hasAct and not hasKeep then
+-- Кнопка действия (CROUCH/RUN/LIGHT/джойстик): 100% невидима каждый кадр, но РАБОТАЕТ
+mouseGhostTree(child)
+mouseHideWrapper(child)
+elseif hasKeep and not hasAct then
+-- 3 сердечка / полоска / ключи: НЕ ТРОГАЕМ
+elseif hasKeep and hasAct then
+-- Общий контейнер: делаем невидимым только сам фон/рамку и идём внутрь
+mouseGhostSelf(child)
+for _, c in ipairs(child:GetChildren()) do
+if c:IsA("UIStroke") then mouseGhostSelf(c) end
+end
+mouseWalk(child, memo)
+else
+-- Остальной мусор (таймер и т.п.): прячем
+if savedGuiStates[child] == nil then savedGuiStates[child] = child.Visible end
+pcall(function() child.Visible = false end)
+CamUtil.forceHidden[child] = true
+end
+elseif child:IsA("UIStroke") then
+local pf = mouseFlags(parent, memo)
+if bit32.band(pf, 1) == 0 then
+mouseGhostSelf(child)
+end
+end
+end
+end
+local function processMouseHide(gui)
+if not gui:IsA("ScreenGui") then return end
+if gui == ScreenGui or gui.Name == ScreenGui.Name then return end
+if gui == OverlayGui or gui.Name == OverlayGui.Name then return end
+fullProcessed[gui] = true
+local nameLow = string.lower(gui.Name)
+if nameLow == "touchgui" or string.find(nameLow, "touch", 1, true) then
+ghostWatch(gui)
+return
+end
+local memo = setmetatable({}, { __mode = "k" })
+local f = mouseFlags(gui, memo)
+if f == 0 then
+-- Ни сердечек/полоски/ключей, ни кнопок действий — выключаем целиком
+if savedGuiStates[gui] == nil then savedGuiStates[gui] = gui.Enabled end
+pcall(function() gui.Enabled = false end)
+CamUtil.disabledGuis[gui] = true
+if not guiPropertyConns[gui] then
+guiPropertyConns[gui] = gui:GetPropertyChangedSignal("Enabled"):Connect(function()
+if fullUIHidden and hideModeActive == "mouse" and gui.Enabled then
+pcall(function() gui.Enabled = false end)
+end
+end)
+end
+return
+end
+fullKeptGuis[gui] = true
+mouseWalk(gui, memo)
+if not guiPropertyConns[gui] then
+guiPropertyConns[gui] = gui.DescendantAdded:Connect(function(d)
+if not (fullUIHidden and hideModeActive == "mouse") then return end
+task.defer(function()
+if not d.Parent then return end
+if d:IsDescendantOf(ScreenGui) or d:IsDescendantOf(OverlayGui) then return end
+local m = setmetatable({}, { __mode = "k" })
+if mouseIsActionObj(d) then
+mouseGhostTree(d)
+mouseHideWrapper(d)
+elseif d:IsA("UIStroke") and d.Parent and mouseIsActionObj(d.Parent) then
+mouseGhostSelf(d)
+end
+end)
+end)
+end
+end
+local function rescanMouseHide()
+pcall(function()
+local topBarApp = game:GetService("CoreGui"):FindFirstChild("TopBarApp")
+if topBarApp and topBarApp:IsA("ScreenGui") and topBarApp.Enabled then
+topBarApp.Enabled = false
+end
+end)
+local playerGui = LocalPlayer:FindFirstChild("PlayerGui")
+if not playerGui then return end
+for _, gui in ipairs(playerGui:GetChildren()) do
+if gui:IsA("ScreenGui") and gui ~= ScreenGui and gui ~= OverlayGui then
+pcall(processMouseHide, gui)
+end
+end
+end
 local function processAndHideGui(gui)
+if hideModeActive == "mouse" then
+if gui:IsA("ScreenGui") then processMouseHide(gui) end
+return
+end
 if hideModeActive == "full" then
 if gui:IsA("BillboardGui") then
 hideWorldGui(gui)
@@ -2312,12 +2517,14 @@ end
 end
 end
 task.spawn(function()
-while task.wait(HideUtil.maxMode and 1 or 4) do
+while task.wait((HideUtil.maxMode or hideModeActive == "mouse") and 1 or 4) do
 if fullUIHidden then
 if hideModeActive == "smart" then
 pcall(rescanDialogue)
 elseif hideModeActive == "full" then
 pcall(rescanFullHide)
+elseif hideModeActive == "mouse" then
+pcall(rescanMouseHide)
 end
 end
 end
@@ -2374,7 +2581,7 @@ end)
 local guiSvc = game:GetService("GuiService")
 RunService:BindToRenderStep("DirectorUIEnforce", 100000, function()
 if not (fullUIHidden and HideUtil.hiding) then return end
-if hideModeActive == "full" then
+if hideModeActive == "full" or hideModeActive == "mouse" then
 for gui in pairs(CamUtil.disabledGuis) do
 if gui.Parent and gui.Enabled then gui.Enabled = false end
 end
@@ -2457,11 +2664,11 @@ end
 local function resolveHideMode()
 HideUtil.maxMode = (hideMode == "max")
 if hideMode == "max" then return "full" end
-if hideMode == "smart" or hideMode == "full" then return hideMode end
--- Умный режим только если название игры РЕАЛЬНО определено и это He ate them
--- (запасное название не считается), во всех остальных случаях - полный
+if hideMode == "smart" or hideMode == "full" or hideMode == "mouse" then return hideMode end
+-- Автовыбор режима по реальному названию игры
 local name = string.lower(GameLabel.Text or "")
 if gameNameDetected and string.find(name, "ate them", 1, true) then return "smart" end
+if isMouseGame() then return "mouse" end
 return "full"
 end
 -- Ручное скрытие: блок интерфейса (прямой потомок ScreenGui), по которому вы тапнули.
@@ -2499,11 +2706,11 @@ cleanupGuiConnections()
 hideModeActive = resolveHideMode()
 pcall(function()
 StarterGui:SetCoreGuiEnabled(Enum.CoreGuiType.All, false)
-if not HideUtil.maxMode then
+if not HideUtil.maxMode and hideModeActive ~= "mouse" then
 StarterGui:SetCoreGuiEnabled(Enum.CoreGuiType.Chat, true)
 end
 end)
-if hideModeActive == "full" then
+if hideModeActive == "full" or hideModeActive == "mouse" then
 -- верхняя панель Roblox (меню, чат, гарнитура)
 pcall(function() StarterGui:SetCore("TopbarEnabled", false) end)
 pcall(function()
@@ -3260,7 +3467,7 @@ btn.MouseButton1Click:Connect(callback)
 btn.Parent = hideRow
 return btn
 end
-local modeNames = { auto = "Режим: Авто", smart = "Режим: Умный", full = "Режим: Полный", max = "Режим: Максимум" }
+local modeNames = { auto = "Режим: Авто", smart = "Режим: Умный", full = "Режим: Полный", max = "Режим: Максимум", mouse = "Режим: Mouse" }
 local modeBtn
 hideRowButton("HideUIBtn", "👁 Скрыть интерфейс",
 UDim2.new(0.6, -2, 1, 0), UDim2.new(0, 0, 0, 0), function()
@@ -3275,6 +3482,8 @@ elseif hideMode == "smart" then
 hideMode = "full"
 elseif hideMode == "full" then
 hideMode = "max"
+elseif hideMode == "max" then
+hideMode = "mouse"
 else
 hideMode = "auto"
 end
